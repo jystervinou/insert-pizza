@@ -1,0 +1,63 @@
+# Maintainer: jystervinou
+#
+# Insert Pizza from its latest source on GitHub: `yay -S insert-pizza-git`.
+# After a change here, regenerate .SRCINFO:
+#   makepkg --printsrcinfo > .SRCINFO
+
+pkgname=insert-pizza-git
+_repo=jystervinou/insert-pizza
+pkgver=0.2.0.r0.g0000000
+pkgrel=1
+pkgdesc='Arcade games with MAME: plug and play, looked after by your AI'
+arch=('x86_64' 'aarch64')
+url="https://github.com/${_repo}"
+license=('GPL-3.0-or-later')
+depends=('mame' 'sdl3' 'gcc-libs' 'glibc')
+makedepends=('cargo' 'git' 'pkgconf')
+optdepends=(
+  'steam-devices: DualSense, DualShock, Switch Pro and 8BitDo pads through hidraw'
+  'espeak-ng: voice lines in game mods'
+  'pipewire-pulse: sound sent to the TV when the arcade is full screen on it'
+)
+provides=('insert-pizza')
+conflicts=('insert-pizza')
+# makepkg's LTO turns the bundled SQLite (C) into GCC bitcode that Rust's
+# linker cannot read: undefined sqlite3_* symbols.
+options=('!lto')
+source=("insert-pizza::git+${url}.git")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd insert-pizza
+  printf '%s.r%s.g%s' \
+    "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)" \
+    "$(git rev-list --count HEAD)" \
+    "$(git rev-parse --short HEAD)"
+}
+
+prepare() {
+  cd insert-pizza
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd insert-pizza
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release
+}
+
+package() {
+  cd insert-pizza
+  # The program sits in its own folder, /usr/bin only has a link: Insert
+  # Pizza looks for a MAME next to itself first, and /usr/bin/mame is Arch's
+  # first-run script (it writes ~/.mame). From /usr/lib/insert-pizza it uses
+  # the real /usr/lib/mame/mame.
+  install -Dm755 target/release/insert-pizza "$pkgdir/usr/lib/insert-pizza/insert-pizza"
+  install -dm755 "$pkgdir/usr/bin"
+  ln -s /usr/lib/insert-pizza/insert-pizza "$pkgdir/usr/bin/insert-pizza"
+  install -Dm644 packaging/aur/insert-pizza.desktop "$pkgdir/usr/share/applications/insert-pizza.desktop"
+  install -Dm644 assets/icon.png "$pkgdir/usr/share/pixmaps/insert-pizza.png"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+}

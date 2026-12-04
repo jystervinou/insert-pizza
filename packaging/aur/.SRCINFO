@@ -1,0 +1,25 @@
+pkgbase = insert-pizza-git
+	pkgdesc = Arcade games with MAME: plug and play, looked after by your AI
+	pkgver = 0.2.0.r0.g0000000
+	pkgrel = 1
+	url = https://github.com/jystervinou/insert-pizza
+	arch = x86_64
+	arch = aarch64
+	license = GPL-3.0-or-later
+	makedepends = cargo
+	makedepends = git
+	makedepends = pkgconf
+	depends = mame
+	depends = sdl3
+	depends = gcc-libs
+	depends = glibc
+	optdepends = steam-devices: DualSense, DualShock, Switch Pro and 8BitDo pads through hidraw
+	optdepends = espeak-ng: voice lines in game mods
+	optdepends = pipewire-pulse: sound sent to the TV when the arcade is full screen on it
+	provides = insert-pizza
+	conflicts = insert-pizza
+	options = !lto
+	source = insert-pizza::git+https://github.com/jystervinou/insert-pizza.git
+	sha256sums = SKIP
+
+pkgname = insert-pizza-git

@@ -1,0 +1,16 @@
+[package]
+name = "insert-pizza"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.85"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+anyhow = "1.0"
+fontdue = "0.9"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+quick-xml = "0.38"
+rusqlite = { version = "0.37", features = ["backup", "bundled"] }
+sdl3 = { version = "0.23", features = ["use-pkg-config"] }
+serde_json = "1"
+tempfile = "3"

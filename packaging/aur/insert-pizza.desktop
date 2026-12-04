@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Insert Pizza
+GenericName=Arcade
+Comment=Play arcade games with MAME
+Exec=insert-pizza
+Icon=insert-pizza
+Terminal=false
+Categories=Game;Emulator;
+StartupWMClass=insert-pizza
