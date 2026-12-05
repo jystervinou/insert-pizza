@@ -39,7 +39,7 @@ XML
         exit 2
         ;;
     *"-verifyroms "*)
-        printf 'romset star is good\nromset moon is bad\n'
+        printf 'romset star is good\nmoon        : moon.bin (1024 bytes) - NOT FOUND (star)\nromset moon [star] is bad\n'
         exit 2
         ;;
     *)
@@ -63,9 +63,9 @@ esac
         );
         let report = String::from_utf8(output.stdout)?;
         assert!(report.contains("OK  star\tStars & Sparks"));
-        assert!(report.contains("ISSUE  moon\tmissing parent ROM"));
+        assert!(report.contains("ISSUE  moon\tALSO NEEDS STAR.ZIP"), "{report}");
         assert!(report.contains("SKIP  bios"));
-        assert!(report.contains("SKIP  unknown"));
+        assert!(report.contains("ISSUE  unknown\tMAME 0.289 HAS NO GAME BY THAT NAME"), "{report}");
     }
     assert_eq!(fs::read_to_string(data.join("catalog-calls"))?, "scan\n");
 
@@ -88,10 +88,12 @@ esac
     assert!(screenshot.is_file());
     // The settings database keeps the program's first name.
     let database = rusqlite::Connection::open(data.join("lastcoin.sqlite3"))?;
-    let mut statement = database.prepare("SELECT name FROM audited_games ORDER BY name")?;
+    let mut statement = database.prepare("SELECT name, problem FROM audited_games ORDER BY name")?;
     let verified = statement
-        .query_map([], |row| row.get::<_, String>(0))?
+        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    assert_eq!(verified, ["star"]);
+    // Games that do not play stay in the library, with the reason.
+    let expected = [("moon", "files:1:0:star"), ("star", ""), ("unknown", "unknown")].map(|(name, problem)| (name.to_owned(), problem.to_owned()));
+    assert_eq!(verified, expected);
     Ok(())
 }

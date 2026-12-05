@@ -20,6 +20,11 @@ pub const PINNED_VERSION: &str = "0.289";
 /// Oldest MAME release with the Lua API the in-game companion uses.
 const MINIMUM_MINOR: u32 = 254;
 
+/// The release number in a build string: "MAME v0.289 (mame0289)" gives "0.289".
+pub fn version_of(build: &str) -> &str {
+    build.split_whitespace().nth(1).map_or(build, |version| version.trim_start_matches('v'))
+}
+
 fn minor(version: &str) -> Option<u32> {
     let version = version.trim_start_matches('v');
     let (major, rest) = version.split_once('.')?;
@@ -40,9 +45,85 @@ pub struct Game {
     pub controls: String,
     /// Screen rotation in degrees; 90 and 270 are vertical games.
     pub rotate: u16,
+    /// Why this MAME cannot play it, when it cannot: it stays in the list,
+    /// greyed, with the reason.
+    pub problem: Option<Problem>,
+}
+
+/// Why a set in the ROM folder does not play with this MAME. A ROM file
+/// carries no MAME version: MAME knows each game's files by their checksums,
+/// and a set made for another version can miss some or hold other ones.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Problem {
+    /// Some files are missing (`needs`: the parent game or BIOS they belong
+    /// to, when it is another set) or are not the ones this MAME expects.
+    Files { missing: usize, wrong: usize, needs: Vec<String> },
+    /// The archive holds none of this game's files.
+    Empty,
+    /// This MAME has no game by that name: a typo, or a set renamed since.
+    Unknown,
+}
+
+impl Problem {
+    /// How it is kept in the database.
+    pub fn code(&self) -> String {
+        match self {
+            Self::Files { missing, wrong, needs } => format!("files:{missing}:{wrong}:{}", needs.join(",")),
+            Self::Empty => "empty".into(),
+            Self::Unknown => "unknown".into(),
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code {
+            "" => None,
+            "empty" => Some(Self::Empty),
+            "unknown" => Some(Self::Unknown),
+            _ => {
+                let mut parts = code.strip_prefix("files:")?.splitn(3, ':');
+                let missing = parts.next()?.parse().ok()?;
+                let wrong = parts.next()?.parse().ok()?;
+                let needs = parts.next().unwrap_or("").split(',').filter(|name| !name.is_empty()).map(str::to_owned).collect();
+                Some(Self::Files { missing, wrong, needs })
+            }
+        }
+    }
+
+    /// The reason in words, for the screen (English: translated through its
+    /// template) and for the assistant.
+    pub fn describe(&self, version: &str) -> String {
+        match self {
+            Self::Files { needs, .. } if !needs.is_empty() => {
+                format!("ALSO NEEDS {}", needs.iter().map(|name| format!("{}.ZIP", name.to_uppercase())).collect::<Vec<_>>().join(" + "))
+            }
+            Self::Files { wrong, .. } if *wrong > 0 => format!("FILES MADE FOR ANOTHER MAME (THIS ONE IS {version})"),
+            Self::Files { missing: 1, .. } => format!("1 FILE MISSING FOR MAME {version}"),
+            Self::Files { missing, .. } => format!("{missing} FILES MISSING FOR MAME {version}"),
+            Self::Empty => "NO FILE OF THIS GAME IN THE ARCHIVE".into(),
+            Self::Unknown => format!("MAME {version} HAS NO GAME BY THAT NAME"),
+        }
+    }
+
+    /// What to do about it, in a few words for the screen.
+    pub fn hint(&self) -> &'static str {
+        match self {
+            Self::Files { needs, .. } if !needs.is_empty() => "DROP IT ON THE WINDOW, LIKE A GAME",
+            Self::Files { .. } => "YOUR AI CAN SAY WHICH FILES",
+            Self::Empty | Self::Unknown => "IS IT THE RIGHT FILE? YOUR AI CAN HELP",
+        }
+    }
 }
 
 impl Game {
+    /// A set this MAME cannot play, shown under its file name.
+    pub fn unplayable(name: &str, problem: Problem) -> Self {
+        Self { name: name.to_owned(), title: name.to_uppercase(), problem: Some(problem), ..Self::default() }
+    }
+
+    pub fn playable(&self) -> bool {
+        self.problem.is_none()
+    }
+
     /// Title without MAME's set details: "After Burner II (VER 2.00...)" -> "After Burner II".
     pub fn short_title(&self) -> &str {
         let mut title = self.title.trim();
@@ -111,7 +192,7 @@ impl Mame {
             .context("MAME did not report its build in -help")?;
         let version = build.split_whitespace().nth(1).unwrap_or_default();
         // Newer MAME builds are accepted: the library is re-audited whenever the
-        // build changes, so ROM sets that no longer match simply drop out of the list.
+        // build changes, and ROM sets that no longer match say why in the list.
         ensure!(
             allow_other || minor(version).is_some_and(|minor| minor >= MINIMUM_MINOR),
             "Insert Pizza needs MAME 0.{MINIMUM_MINOR} or newer (tested with {PINNED_VERSION}); found {build}."
@@ -126,6 +207,11 @@ impl Mame {
 
     pub fn executable(&self) -> &Path {
         &self.executable
+    }
+
+    /// The release number, "0.289", from the build ("MAME v0.289 (mame0289)").
+    pub fn version(&self) -> &str {
+        version_of(&self.build)
     }
 
     pub fn share(&self) -> Option<&Path> {
@@ -217,8 +303,10 @@ impl Mame {
         command
     }
 
-    pub fn catalog(&self, names: &[String]) -> Result<BTreeMap<String, Game>> {
+    /// Games' details from MAME, and the names it has no machine for at all.
+    pub fn catalog(&self, names: &[String]) -> Result<(BTreeMap<String, Game>, BTreeSet<String>)> {
         let mut found = BTreeMap::new();
+        let mut seen = BTreeSet::new();
         for batch in names.chunks(128) {
             let output = self.background().arg("-listxml").args(batch).output()?;
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -232,10 +320,11 @@ impl Mame {
             }
             if !output.stdout.is_empty() {
                 let wanted = batch.iter().map(String::as_str).collect();
-                found.extend(parse_catalog(output.stdout.as_slice(), &wanted)?);
+                found.extend(parse_catalog(output.stdout.as_slice(), &wanted, &mut seen)?);
             }
         }
-        Ok(found)
+        let unknown = names.iter().filter(|name| !seen.contains(*name)).cloned().collect();
+        Ok((found, unknown))
     }
 
     pub fn verify(&self, name: &str) -> Result<()> {
@@ -252,9 +341,11 @@ impl Mame {
         Ok((output.status.success(), report(&output)))
     }
 
-    pub fn playable(&self, games: &[Game]) -> Result<BTreeSet<String>> {
+    /// Check games with this MAME: each one is playable (`None`) or has a
+    /// problem.
+    pub fn audit(&self, games: &[Game]) -> Result<BTreeMap<String, Option<Problem>>> {
         if games.is_empty() {
-            return Ok(BTreeSet::new());
+            return Ok(BTreeMap::new());
         }
         let output = self
             .background()
@@ -266,18 +357,8 @@ impl Mame {
             "MAME ROM audit failed: {}",
             report(&output)
         );
-        let ready = String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .filter_map(|line| {
-                let entry = line.strip_prefix("romset ")?;
-                if entry.ends_with(" is good") || entry.ends_with(" is best available") {
-                    entry.split_whitespace().next().map(str::to_owned)
-                } else {
-                    None
-                }
-            })
-            .collect();
-        Ok(ready)
+        let names: Vec<&str> = games.iter().map(|game| game.name.as_str()).collect();
+        Ok(parse_audit(&String::from_utf8_lossy(&output.stdout), &names))
     }
 
     /// Launch a game and wait for it to exit. Returns the time played.
@@ -1248,6 +1329,55 @@ fn hash_directory(
     Ok(())
 }
 
+/// Read `-verifyroms` output. Each file it complains about is a line like
+/// "outrun      : epr-10380b.133 (65536 bytes) - NOT FOUND (outrun)", where
+/// the name in brackets is the parent or BIOS set the file belongs to; then
+/// "romset outrundx [outrun] is good|best available|bad". Several sets
+/// checked at once: one with none of its files is not reported at all.
+fn parse_audit(output: &str, names: &[&str]) -> BTreeMap<String, Option<Problem>> {
+    let mut verdicts: BTreeMap<String, Option<Problem>> = BTreeMap::new();
+    let mut files: BTreeMap<String, (usize, usize, BTreeSet<String>)> = BTreeMap::new();
+    for line in output.lines() {
+        if let Some(entry) = line.strip_prefix("romset ") {
+            let Some(name) = entry.split_whitespace().next().map(|name| name.trim_matches('"')) else { continue };
+            if entry.ends_with(" is good") || entry.ends_with(" is best available") {
+                verdicts.insert(name.to_owned(), None);
+            } else if entry.ends_with(" is bad") {
+                let (missing, wrong, needs) = files.remove(name).unwrap_or_default();
+                let problem = if missing + wrong == 0 { Problem::Empty } else { Problem::Files { missing, wrong, needs: needs.into_iter().collect() } };
+                verdicts.insert(name.to_owned(), Some(problem));
+            } else if entry.ends_with("not found!") {
+                verdicts.insert(name.to_owned(), Some(Problem::Empty));
+            }
+            continue;
+        }
+        let Some((name, rest)) = line.split_once(':') else { continue };
+        let name = name.trim();
+        if name.is_empty() || name.contains(' ') || !names.contains(&name) {
+            continue;
+        }
+        let Some((_, status)) = rest.rsplit_once(" - ") else { continue };
+        let counts = files.entry(name.to_owned()).or_default();
+        if status.starts_with("INCORRECT") {
+            counts.1 += 1;
+        } else if let Some(after) = status.strip_prefix("NOT FOUND") {
+            if after.starts_with(" BUT OPTIONAL") || after.starts_with(" - NO GOOD DUMP KNOWN") {
+                continue;
+            }
+            counts.0 += 1;
+            if let Some(owner) = after.trim().strip_prefix('(').and_then(|owner| owner.strip_suffix(')')) {
+                if owner != name {
+                    counts.2.insert(owner.to_owned());
+                }
+            }
+        }
+    }
+    for name in names {
+        verdicts.entry((*name).to_owned()).or_insert(Some(Problem::Empty));
+    }
+    verdicts
+}
+
 fn report(output: &std::process::Output) -> String {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1376,7 +1506,7 @@ fn element(reader: &Reader<impl BufRead>, tag: &BytesStart<'_>, state: &mut Pars
     Ok(())
 }
 
-fn parse_catalog(source: impl BufRead, wanted: &BTreeSet<&str>) -> Result<BTreeMap<String, Game>> {
+fn parse_catalog(source: impl BufRead, wanted: &BTreeSet<&str>, seen: &mut BTreeSet<String>) -> Result<BTreeMap<String, Game>> {
     let mut reader = Reader::from_reader(source);
     let mut buffer = Vec::new();
     let mut state = Parsing::default();
@@ -1397,6 +1527,7 @@ fn parse_catalog(source: impl BufRead, wanted: &BTreeSet<&str>) -> Result<BTreeM
                         _ => {}
                     }
                 }
+                seen.insert(game.name.clone());
                 state = Parsing {
                     game: (!excluded && wanted.contains(game.name.as_str())).then_some(game),
                     ..Parsing::default()
@@ -1517,6 +1648,40 @@ mod tests {
     }
 
     #[test]
+    fn audit_says_why_a_game_does_not_play() {
+        // Real MAME 0.289 output, five sets checked at once.
+        let output = "\
+mspacman    : pacman.6j (4096 bytes) - INCORRECT CHECKSUM:
+EXPECTED: CRC(817d94e3) SHA1(d4a70d56bb01d27d094d73db8667ffb00ca69cb9)
+   FOUND: CRC(53c55405)
+mspacman    : u5 (2048 bytes) - NOT FOUND
+romset mspacman is bad
+circus      : dm74s570-d4.4d (512 bytes) - NEEDS REDUMP
+romset circus is best available
+mslug       : 201-p1.p1 (2097152 bytes) - NOT FOUND
+mslug       : sp-s2.sp1 (131072 bytes) - NOT FOUND (neogeo)
+mslug       : sm1.sm1 (131072 bytes) - NOT FOUND (neogeo)
+romset mslug [neogeo] is bad
+romset outrun is good
+3 romsets found, 2 were OK.
+";
+        let verdicts = parse_audit(output, &["circus", "mslug", "mspacman", "outrun", "pbobble"]);
+        assert_eq!(verdicts["outrun"], None);
+        assert_eq!(verdicts["circus"], None);
+        assert_eq!(verdicts["mspacman"], Some(Problem::Files { missing: 1, wrong: 1, needs: vec![] }));
+        assert_eq!(verdicts["mslug"], Some(Problem::Files { missing: 3, wrong: 0, needs: vec!["neogeo".into()] }));
+        // Not in the report: none of its files were there.
+        assert_eq!(verdicts["pbobble"], Some(Problem::Empty));
+        assert_eq!(parse_audit("romset \"mspacmab\" not found!\n", &["mspacmab"])["mspacmab"], Some(Problem::Empty));
+        for problem in [Problem::Empty, Problem::Unknown, Problem::Files { missing: 2, wrong: 1, needs: vec!["neogeo".into(), "pgm".into()] }] {
+            assert_eq!(Problem::from_code(&problem.code()), Some(problem));
+        }
+        assert_eq!(Problem::from_code(""), None);
+        assert_eq!(verdicts["mslug"].as_ref().unwrap().describe("0.289"), "ALSO NEEDS NEOGEO.ZIP");
+        assert_eq!(verdicts["mspacman"].as_ref().unwrap().describe("0.289"), "FILES MADE FOR ANOTHER MAME (THIS ONE IS 0.289)");
+    }
+
+    #[test]
     fn discovers_zip_7z_and_folders_without_duplicate_names() -> Result<()> {
         let directory = tempfile::tempdir()?;
         for file in [
@@ -1553,11 +1718,15 @@ mod tests {
           <machine name="device" runnable="no"><description>Device</description></machine>
           <machine name="broken"><description>Broken</description><driver status="preliminary"/></machine>
         </mame>"#;
+        let mut seen = BTreeSet::new();
         let games = parse_catalog(
             xml.as_bytes(),
             &BTreeSet::from(["clone", "bios", "device", "broken"]),
+            &mut seen,
         )?;
         assert_eq!(games.len(), 1);
+        // Known to MAME, even when not a game to list.
+        assert!(["clone", "bios", "device", "broken"].iter().all(|name| seen.contains(*name)));
         let game = &games["clone"];
         assert_eq!(game.title, "Stars & Sparks ★ (World, set 2)");
         assert_eq!(game.short_title(), "Stars & Sparks ★");
@@ -1608,6 +1777,7 @@ mod tests {
             buttons: 0,
             controls: "joy4way".into(),
             rotate: 90,
+            problem: None,
         };
         let launch = Launch {
             mods: vec![crate::mods::parse(&serde_json::json!({

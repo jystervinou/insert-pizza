@@ -47,11 +47,30 @@ pub struct Store(Connection);
 
 #[derive(Default)]
 pub struct Playable {
+    /// Every game in the ROM folder; those this MAME cannot play carry
+    /// their problem.
     pub games: Vec<Game>,
     pub skipped: usize,
     pub error: Option<String>,
+    /// The MAME version the library was last checked with, when this check
+    /// is for a new one.
+    pub mame_change: Option<String>,
     updates: Option<mpsc::Receiver<Update>>,
 }
+
+/// The ROM folder's sets, as this MAME sees them.
+pub struct Catalog {
+    pub games: Vec<Game>,
+    /// BIOS, devices and drivers MAME does not run: files games need, not games.
+    pub support: Vec<String>,
+    /// Names this MAME has no machine for.
+    pub unknown: Vec<String>,
+}
+
+/// The MAME version the library was last checked with (kv table).
+const CHECKED_WITH: &str = "library_mame_version";
+/// What the metadata cache keeps as maker for a name MAME does not know.
+const UNKNOWN: &str = "?unknown";
 
 enum Update {
     Batch(Vec<Game>, usize),
@@ -76,8 +95,13 @@ impl Playable {
     ) -> Result<Self> {
         let roms = data.join("roms");
         let stamp = crate::mame::fingerprint(&roms)?;
+        let version = mame.version().to_owned();
+        let checked_with = store.get_value(CHECKED_WITH)?;
         if !force {
             if let Some((games, skipped)) = store.verified(&mame.build, &stamp)? {
+                if checked_with.as_deref() != Some(version.as_str()) {
+                    store.set_value(CHECKED_WITH, &version)?;
+                }
                 return Ok(Self {
                     games,
                     skipped,
@@ -85,6 +109,8 @@ impl Playable {
                 });
             }
         }
+        // A first check with this MAME after another one: say how the games fare.
+        let mame_change = checked_with.filter(|before| *before != version);
         let mame = mame.clone();
         let database = database.to_owned();
         let (sender, updates) = mpsc::channel();
@@ -95,8 +121,14 @@ impl Playable {
         });
         Ok(Self {
             updates: Some(updates),
+            mame_change,
             ..Self::default()
         })
+    }
+
+    /// Games that play, for pictures, the attract mode and the roulette.
+    pub fn ready(&self) -> impl Iterator<Item = &Game> {
+        self.games.iter().filter(|game| game.playable())
     }
 
     pub fn scanning(&self) -> bool {
@@ -144,22 +176,27 @@ fn scan(
 ) -> Result<()> {
     let mut store = Store::open(database)?;
     let names = crate::mame::discover(roms)?;
-    let mut ready = BTreeSet::new();
+    let mut checked = BTreeMap::new();
     let mut skipped_total = 0;
     for batch in names.chunks(64) {
-        let (mut games, excluded) = store.catalog(batch, mame)?;
-        let audited = mame.playable(&games)?;
-        let total = games.len();
-        games.retain(|game| audited.contains(&game.name));
-        let skipped = total - games.len() + excluded.len();
+        let catalog = store.catalog(batch, mame)?;
+        let audit = mame.audit(&catalog.games)?;
+        let mut games = catalog.games;
+        for game in &mut games {
+            game.problem = audit.get(&game.name).cloned().unwrap_or(Some(crate::mame::Problem::Empty));
+        }
+        // Never hidden: a name MAME does not know shows under its file name.
+        games.extend(catalog.unknown.iter().map(|name| Game::unplayable(name, crate::mame::Problem::Unknown)));
+        let skipped = catalog.support.len();
         skipped_total += skipped;
-        ready.extend(games.iter().map(|game| game.name.clone()));
+        checked.extend(games.iter().map(|game| (game.name.clone(), game.problem.as_ref().map(crate::mame::Problem::code).unwrap_or_default())));
         if sender.send(Update::Batch(games, skipped)).is_err() {
             return Ok(());
         }
     }
     if crate::mame::fingerprint(roms)? == stamp {
-        store.save_verified(&mame.build, stamp, &ready, skipped_total)?;
+        store.save_verified(&mame.build, stamp, &checked, skipped_total)?;
+        store.set_value(CHECKED_WITH, mame.version())?;
         let _ = sender.send(Update::Complete);
     } else {
         let _ = sender.send(Update::Error(
@@ -220,7 +257,8 @@ impl Store {
                 skipped INTEGER NOT NULL
             );
             CREATE TABLE IF NOT EXISTS audited_games (
-                name TEXT PRIMARY KEY NOT NULL
+                name TEXT PRIMARY KEY NOT NULL,
+                problem TEXT NOT NULL DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS launches (
                 name TEXT PRIMARY KEY NOT NULL,
@@ -360,11 +398,20 @@ impl Store {
 
     fn audited_games(&self, build: &str) -> Result<Vec<Game>> {
         let mut query = self.0.prepare(
-            "SELECT metadata.name, title, year, maker, parent, players, buttons, controls, rotate
-             FROM metadata JOIN audited_games USING(name) WHERE build = ?1",
+            "SELECT audited_games.name, title, year, maker, parent, players, buttons, controls, rotate, problem
+             FROM audited_games LEFT JOIN metadata ON metadata.name = audited_games.name AND build = ?1",
         )?;
         let mut games = query
-            .query_map([build], game_row)?
+            .query_map([build], |row| {
+                let problem = crate::mame::Problem::from_code(&row.get::<_, String>(9)?);
+                match row.get::<_, Option<String>>(1)? {
+                    Some(_) => Ok(Game { problem, ..game_row(row)? }),
+                    None => {
+                        let name: String = row.get(0)?;
+                        Ok(Game::unplayable(&name, problem.unwrap_or(crate::mame::Problem::Unknown)))
+                    }
+                }
+            })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         sort_games(&mut games);
         Ok(games)
@@ -446,19 +493,20 @@ impl Store {
         Ok(Some((games, skipped)))
     }
 
+    /// The check of every set: name and problem ("" when it plays).
     fn save_verified(
         &mut self,
         build: &str,
         stamp: &str,
-        ready: &BTreeSet<String>,
+        checked: &BTreeMap<String, String>,
         skipped: usize,
     ) -> Result<()> {
         let transaction = self.0.transaction()?;
         transaction.execute("DELETE FROM audited_games", [])?;
         {
-            let mut insert = transaction.prepare("INSERT INTO audited_games VALUES (?1)")?;
-            for name in ready {
-                insert.execute([name])?;
+            let mut insert = transaction.prepare("INSERT INTO audited_games VALUES (?1, ?2)")?;
+            for (name, problem) in checked {
+                insert.execute([name, problem])?;
             }
         }
         transaction.execute(
@@ -469,10 +517,11 @@ impl Store {
         Ok(())
     }
 
-    pub fn catalog(&mut self, names: &[String], mame: &Mame) -> Result<(Vec<Game>, Vec<String>)> {
+    pub fn catalog(&mut self, names: &[String], mame: &Mame) -> Result<Catalog> {
         let mut games = BTreeMap::new();
         let mut missing = Vec::new();
-        let mut excluded = Vec::new();
+        let mut support = Vec::new();
+        let mut unknown = Vec::new();
         {
             let mut query = self.0.prepare(
                 "SELECT title, year, maker, parent, players, buttons, controls, rotate
@@ -483,7 +532,7 @@ impl Store {
                     .query_row(params![mame.build, name], |row| {
                         let title: Option<String> = row.get(0)?;
                         if let Some(title) = title {
-                            Ok(Some(Game {
+                            Ok(Ok(Game {
                                 name: name.clone(),
                                 title,
                                 year: row.get(1)?,
@@ -493,23 +542,25 @@ impl Store {
                                 buttons: row.get(5)?,
                                 controls: row.get(6)?,
                                 rotate: row.get(7)?,
+                                problem: None,
                             }))
                         } else {
-                            Ok(None)
+                            Ok(Err(row.get::<_, String>(2)? == UNKNOWN))
                         }
                     })
                     .optional()?;
                 match cached {
-                    Some(Some(game)) => {
+                    Some(Ok(game)) => {
                         games.insert(name.clone(), game);
                     }
-                    Some(None) => excluded.push(name.clone()),
+                    Some(Err(true)) => unknown.push(name.clone()),
+                    Some(Err(false)) => support.push(name.clone()),
                     None => missing.push(name.clone()),
                 }
             }
         }
         if !missing.is_empty() {
-            let found = mame.catalog(&missing)?;
+            let (found, not_known) = mame.catalog(&missing)?;
             let transaction = self.0.transaction()?;
             {
                 let mut insert = transaction
@@ -529,19 +580,20 @@ impl Store {
                             game.rotate
                         ])?;
                     } else {
+                        let known = !not_known.contains(&name);
                         insert.execute(params![
                             mame.build,
                             name,
                             Option::<String>::None,
                             "",
-                            "",
+                            if known { "" } else { UNKNOWN },
                             "",
                             0,
                             0,
                             "",
                             0
                         ])?;
-                        excluded.push(name);
+                        if known { support.push(name) } else { unknown.push(name) }
                     }
                 }
             }
@@ -550,11 +602,11 @@ impl Store {
         }
         let mut games: Vec<_> = games.into_values().collect();
         sort_games(&mut games);
-        Ok((games, excluded))
+        Ok(Catalog { games, support, unknown })
     }
 }
 
-const SCHEMA: i64 = 2;
+const SCHEMA: i64 = 3;
 
 pub struct LaunchRecord {
     pub name: String,
@@ -576,6 +628,7 @@ fn game_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Game> {
         buttons: row.get(6)?,
         controls: row.get(7)?,
         rotate: row.get(8)?,
+        problem: None,
     })
 }
 

@@ -99,6 +99,8 @@ pub enum Hit {
     Mods,
     /// A mod's SHARE button: the mod in a file to send.
     Share(usize),
+    /// The "already in your games" question: 0 replace, 1 keep, 2 the box.
+    Ask(usize),
 }
 
 /// Size of [`Painter::panel_buttons`].
@@ -383,6 +385,11 @@ impl<'a> Painter<'a> {
 
     pub fn hit(&mut self, area: FRect, hit: Hit) {
         self.hits.push((area, hit));
+    }
+
+    /// A window on top of everything: what is under it can no longer be clicked.
+    pub fn clear_hits(&mut self) {
+        self.hits.clear();
     }
 
     pub fn hit_at(&self, x: f32, y: f32) -> Option<Hit> {

@@ -23,6 +23,17 @@ pub struct Completed {
     pub imported: bool,
     /// A setup was loaded: settings and favorites must be read again.
     pub reloaded: bool,
+    /// ROM files chosen in the file dialog: they join the files dropped on
+    /// the window, so one already in the library is asked about first.
+    pub picked: Vec<PathBuf>,
+    /// The games added or replaced, to say how their check went.
+    pub names: Vec<String>,
+}
+
+impl Completed {
+    fn said(message: String, imported: bool, reloaded: bool) -> Self {
+        Self { message, imported, reloaded, picked: Vec::new(), names: Vec::new() }
+    }
 }
 
 #[derive(Default)]
@@ -54,13 +65,10 @@ impl Maintenance {
         let callback: DialogCallback = Box::new(move |paths, _| {
             std::thread::spawn(move || {
                 let result = match paths {
+                    Ok(paths) if matches!(kind, Kind::Import) => Some(Completed { picked: paths, ..Completed::said(String::new(), false, false) }),
                     Ok(paths) => Some(complete(kind, &data, paths)),
                     Err(DialogError::Canceled) => None,
-                    Err(error) => Some(Completed {
-                        message: error.to_string(),
-                        imported: false,
-                        reloaded: false,
-                    }),
+                    Err(error) => Some(Completed::said(error.to_string(), false, false)),
                 };
                 let _ = sender.send(result);
             });
@@ -116,14 +124,37 @@ impl Maintenance {
     }
 }
 
-/// Run an import in the background (used for files dropped on the window).
-pub fn import_dropped(data: &Path, paths: Vec<PathBuf>) -> Receiver<Option<Completed>> {
+/// Add ROM files in the background: dropped on the window or picked, each
+/// with whether it replaces the game's file already there.
+pub fn import_dropped(data: &Path, files: Vec<(PathBuf, bool)>) -> Receiver<Option<Completed>> {
     let (sender, receiver) = mpsc::channel();
     let data = data.to_owned();
     std::thread::spawn(move || {
-        let _ = sender.send(Some(complete(Kind::Import, &data, paths)));
+        let _ = sender.send(Some(import(&data, &files)));
     });
     receiver
+}
+
+fn import(data: &Path, files: &[(PathBuf, bool)]) -> Completed {
+    match import_roms(data, files) {
+        Ok(result) => {
+            let new = result.added + result.replaced;
+            // These match templates of the translation table.
+            let message = if new > 0 && !result.failed.is_empty() {
+                format!("NEW GAME FILES: {}! CHECKING... ({} SKIPPED)", new, result.failed.len())
+            } else if result.added > 0 {
+                format!("NEW GAME FILES: {}! CHECKING...", new)
+            } else if result.replaced > 0 {
+                format!("GAMES REPLACED: {}! THE OLD FILES ARE IN THE BACKUPS", result.replaced)
+            } else if let Some(first) = result.failed.first() {
+                format!("COULD NOT ADD {first}")
+            } else {
+                "ALREADY IN YOUR LIBRARY".into()
+            };
+            Completed { names: result.names, ..Completed::said(message, new > 0, false) }
+        }
+        Err(error) => Completed::said(format!("COULD NOT ADD GAMES: {error:#}"), false, false),
+    }
 }
 
 impl Maintenance {
@@ -138,28 +169,9 @@ impl Maintenance {
 
 
 fn complete(kind: Kind, data: &Path, paths: Vec<PathBuf>) -> Completed {
-    let done = |message: String, imported: bool, reloaded: bool| Completed {
-        message,
-        imported,
-        reloaded,
-    };
+    let done = Completed::said;
     match kind {
-        Kind::Import => match import_roms(data, &paths) {
-            Ok(result) => {
-                // These match templates of the translation table.
-                let message = if result.added > 0 && !result.failed.is_empty() {
-                    format!("NEW GAME FILES: {}! CHECKING... ({} SKIPPED)", result.added, result.failed.len())
-                } else if result.added > 0 {
-                    format!("NEW GAME FILES: {}! CHECKING...", result.added)
-                } else if let Some(first) = result.failed.first() {
-                    format!("COULD NOT ADD {first}")
-                } else {
-                    "ALREADY IN YOUR LIBRARY".into()
-                };
-                done(message, result.added > 0, false)
-            }
-            Err(error) => done(format!("COULD NOT ADD GAMES: {error:#}"), false, false),
-        },
+        Kind::Import => import(data, &paths.into_iter().map(|path| (path, false)).collect::<Vec<_>>()),
         Kind::SaveSetup => match paths.first().map(|path| setup::save(data, path)) {
             Some(Ok(path)) => done(
                 format!(

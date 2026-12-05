@@ -265,7 +265,8 @@ impl Server {
             "data_folder": self.data,
             "rom_folder": self.data.join("roms"),
             "mame_build": library.as_ref().map(|(build, _, _)| build.clone()),
-            "playable_games": library.as_ref().map(|(_, games, _)| games.len()),
+            "playable_games": library.as_ref().map(|(_, games, _)| games.iter().filter(|game| game.playable()).count()),
+            "games_to_fix": library.as_ref().map(|(_, games, _)| games.iter().filter(|game| !game.playable()).count()),
             "excluded_sets": library.as_ref().map(|(_, _, skipped)| *skipped),
             "favorites": saved.favorites.len(),
             "settings": values(&settings::effective(self.store.connection(), None)?),
@@ -276,7 +277,8 @@ impl Server {
     }
 
     fn list_games(&self, arguments: &Value) -> Result<Value> {
-        let (_, games, _) = self.library()?;
+        let (build, games, _) = self.library()?;
+        let version = crate::mame::version_of(&build);
         let saved = self.store.load()?;
         let query = arguments
             .get("query")
@@ -306,6 +308,7 @@ impl Server {
             .filter(|game| match filter {
                 "favorites" => saved.favorites.contains(&game.name),
                 "failed" => failed.contains(&game.name),
+                "to_fix" => !game.playable(),
                 "customized" => customized.contains(&game.name),
                 "vertical" => game.vertical(),
                 "two_players" => game.players >= 2,
@@ -320,7 +323,7 @@ impl Server {
                     || game.controls.contains(&query)
             })
             .map(|game| {
-                let mut value = game_json(game);
+                let mut value = game_json(game, version);
                 value["favorite"] = json!(saved.favorites.contains(&game.name));
                 value
             })
@@ -339,7 +342,8 @@ impl Server {
             .and_then(|text| serde_json::from_str::<Value>(&text).ok());
         let mame_cfg = self.data.join("cfg").join(format!("{}.cfg", game.name));
         let mame_remaps = fs::read_to_string(&mame_cfg).is_ok_and(|text| text.contains("<input>"));
-        let mut value = game_json(&game);
+        let build = self.library()?.0;
+        let mut value = game_json(&game, crate::mame::version_of(&build));
         value["favorite"] = json!(saved.favorites.contains(&game.name));
         value["settings"] = values(&settings::effective(self.store.connection(), Some(&game.name))?);
         value["controls"] = controls.unwrap_or_else(|| {
@@ -1566,9 +1570,11 @@ fn values(values: &[settings::Value]) -> Value {
     )
 }
 
-fn game_json(game: &Game) -> Value {
+fn game_json(game: &Game, version: &str) -> Value {
     json!({
         "name": game.name,
+        "plays": game.playable(),
+        "problem": game.problem.as_ref().map(|problem| problem.describe(version).to_lowercase()),
         "title": game.title,
         "short_title": game.short_title(),
         "year": game.year,
@@ -1775,12 +1781,12 @@ fn tools() -> Value {
         {
             "name": "list_games",
             "title": "List games",
-            "description": "Playable games, optionally filtered by text (title, maker, year, control type) and by list.",
+            "description": "Games in the ROM folder, optionally filtered by text (title, maker, year, control type) and by list. A game with plays: false does not play with this MAME; its problem says why (a file missing or made for another MAME version, a parent or BIOS archive to add, a name MAME does not know): the list filter to_fix shows only those.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "query": { "type": "string", "description": "Text to search in title, maker, year or controls (e.g. 'trackball')" },
-                    "filter": { "type": "string", "enum": ["all", "favorites", "recent", "failed", "customized", "vertical", "two_players"] },
+                    "filter": { "type": "string", "enum": ["all", "favorites", "recent", "failed", "customized", "vertical", "two_players", "to_fix"] },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 2000 }
                 }
             },

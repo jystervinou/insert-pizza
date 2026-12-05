@@ -232,16 +232,20 @@ fn run() -> Result<()> {
     if options.audit {
         let mame = mame.as_ref().context("MAME required")?;
         let mut store = store;
-        let (games, skipped) = store.catalog(&mame::discover(&data.join("roms"))?, mame)?;
+        let catalog = store.catalog(&mame::discover(&data.join("roms"))?, mame)?;
         println!("{}", mame.build);
-        for game in &games {
-            match mame.verify(&game.name) {
-                Ok(()) => println!("OK  {}\t{}", game.name, game.title),
-                Err(error) => println!("ISSUE  {}\t{error:#}", game.name),
+        let audit = mame.audit(&catalog.games)?;
+        for game in &catalog.games {
+            match audit.get(&game.name).cloned().flatten() {
+                None => println!("OK  {}\t{}", game.name, game.title),
+                Some(problem) => println!("ISSUE  {}\t{}", game.name, problem.describe(mame.version())),
             }
         }
-        for name in &skipped {
-            println!("SKIP  {name}\tBIOS, device, unsupported, or unrecognized set");
+        for name in &catalog.unknown {
+            println!("ISSUE  {name}\t{}", mame::Problem::Unknown.describe(mame.version()));
+        }
+        for name in &catalog.support {
+            println!("SKIP  {name}\tBIOS, device or unsupported set");
         }
         return Ok(());
     }

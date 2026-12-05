@@ -13,6 +13,101 @@ local frame = 0
 local lines = {}
 local contents = {}
 
+-- MAME's hiscore plugin loads and saves a game's scores only once the game's
+-- memory matches its hiscore.dat entry: Ms. Pac-Man's, for one, waits for the
+-- "H" of HIGH SCORE on screen. A mod that changes such a text would keep it
+-- from ever passing, and the scores would be neither loaded nor saved. So the
+-- mods start once that check has passed, or after SCORES_WAIT seconds for a
+-- game where it never does. The plugin looks first, in the same frame: when
+-- it passes, it at once puts the saved scores in memory, so "passed" is also
+-- seen as memory holding exactly the saved file.
+local SCORES_WAIT = 30
+
+-- The rows the plugin checks for this game, read the way it reads them
+-- (hiscore.dat in the working folder first, then its own); nil when the
+-- plugin is off or has nothing for the game.
+local function scores_check()
+    local plugin = manager.plugins and manager.plugins["hiscore"]
+    if not plugin or not plugin.start or emu.softname() ~= "" then return nil end
+    local file = io.open("hiscore.dat", "r") or io.open(plugin.directory .. "/hiscore.dat", "r")
+    if not file then return nil end
+    local match = "^" .. emu.romname() .. ":"
+    local lines_found, matching = {}, false
+    for line in file:lines() do
+        line = line:gsub("[ \t\r\n]*;.+$", "")
+        if line:find("^@") then
+            if matching then lines_found[#lines_found + 1] = line end
+        elseif line:find(match) then
+            matching = true
+        elseif line:find("^[a-z0-9_,]+:") and matching and #lines_found > 0 then
+            break
+        end
+    end
+    file:close()
+    local check = { rows = {}, delay = 0 }
+    for _, line in ipairs(lines_found) do
+        local delay = line:match("^@delay=([.%d]*)")
+        if delay then
+            check.delay = tonumber(delay) or 0
+        else
+            local tag, space, offset, length, first, last = line:match("^@([^,]+),([^,]+),([^,]+),([^,]+),([^,]+),([^,]+)")
+            local device = tag and machine.devices[tag]
+            if not device then return nil end
+            local name, kind = space:match("([^/]*)/?([^/]*)")
+            local memory = kind == "share" and machine.memory.shares[name] or device.spaces[space]
+            if not memory then return nil end
+            check.rows[#check.rows + 1] = { memory = memory, address = tonumber(offset, 16), size = tonumber(length, 16),
+                first = tonumber(first, 16), last = tonumber(last, 16) }
+        end
+    end
+    if #check.rows == 0 then return nil end
+    -- The saved scores, as the plugin names and reads them.
+    local home = machine.options.entries.homepath:value():match("([^;]+)")
+    local saved = home and io.open(home .. "/hiscore/" .. emu.romname() .. ".hi", "rb")
+    if saved then
+        check.saved = saved:read("a")
+        saved:close()
+    end
+    return check
+end
+
+-- The bytes of the checked rows, in the order of the saved file.
+local function checked_bytes(check)
+    local bytes = {}
+    for _, row in ipairs(check.rows) do
+        for i = 0, row.size - 1 do bytes[#bytes + 1] = string.char(row.memory:read_u8(row.address + i)) end
+    end
+    return table.concat(bytes)
+end
+
+local ok_check, waiting = pcall(scores_check)
+if not ok_check then waiting = nil end
+
+-- Whether the mods may start: the hiscore plugin has seen the game's memory
+-- as it expects it (in this very frame, before any mod changed it).
+local function scores_ready(now)
+    if not waiting then return true end
+    if now >= waiting.delay then
+        local passed = true
+        for _, row in ipairs(waiting.rows) do
+            if row.memory:read_u8(row.address) ~= row.first
+                or row.memory:read_u8(row.address + row.size - 1) ~= row.last then
+                passed = false
+                break
+            end
+        end
+        if passed or (waiting.saved and checked_bytes(waiting) == waiting.saved) then
+            waiting = nil
+            return true
+        end
+    end
+    if now >= SCORES_WAIT then
+        waiting = nil
+        return true
+    end
+    return false
+end
+
 local function report()
     if not INSERT_PIZZA_MODS_REPORT then return end
     local file = io.open(INSERT_PIZZA_MODS_REPORT, "w")
@@ -324,8 +419,9 @@ insert_pizza_mods_notifier = emu.add_machine_frame_notifier(function()
     frame = frame + 1
     local now = machine.time:as_double()
     local changed = false
+    local ready = scores_ready(now)
     for m, mod in ipairs(mods) do
-        if not mod.done and now >= mod.after then
+        if not mod.done and now >= mod.after and ready then
             mod.done = true
             changed = true
             for c, change in ipairs(mod.changes) do

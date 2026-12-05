@@ -64,6 +64,9 @@ pub fn frame(p: &mut Painter<'_>, c: &mut WindowCanvas, ui: &mut Ui, app: &App<'
             }
         }
     }
+    if ui.replace_ask.is_some() && ui.mode != Mode::Playing {
+        replace_ask(p, c, ui)?;
+    }
     particles(p, c, ui)?;
     toast(p, c, ui)?;
     Ok(())
@@ -328,8 +331,11 @@ fn list(p: &mut Painter<'_>, c: &mut WindowCanvas, ui: &mut Ui, app: &App<'_>) -
         let rank = format!("{:>3}", row + 1);
         let text_y = y + 14.0;
         let base = row_colors[row % row_colors.len()];
+        // A game this MAME cannot play: greyed, with a TO FIX tag.
+        let broken = !game.playable();
+        let base = if broken { alpha(MUTED, 150) } else { base };
         let (rank_color, title_color) = if selected {
-            (INK, Fill::Solid(INK))
+            (INK, Fill::Solid(if broken { alpha(INK, 150) } else { INK }))
         } else if hovered {
             (WHITE, Fill::Solid(WHITE))
         } else {
@@ -342,8 +348,16 @@ fn list(p: &mut Painter<'_>, c: &mut WindowCanvas, ui: &mut Ui, app: &App<'_>) -
             p.text(c, &rank, area.x + 26.0, text_y + 2.0, 8.0, Fill::Solid(rank_color), Align::Left)?;
         }
         let favorite = ui.saved.favorites.contains(&game.name);
-        let title_width = area.w - 176.0;
+        let tag = tr(ui.lang, "TO FIX");
+        let tag_width = if broken { p.measure(&tag, 8.0) + 24.0 } else { 0.0 };
+        let title_width = area.w - 176.0 - tag_width;
         let title = p.fit(&game.short_title().to_uppercase(), 12.0, title_width);
+        if broken {
+            let chip = rect(area.x + area.w - 96.0 - tag_width, text_y - 6.0, tag_width - 8.0, 22.0);
+            p.fill(c, chip, alpha(ORANGE, if selected { 200 } else { 40 }))?;
+            p.neon(c, chip, if selected { INK } else { ORANGE }, 0.0)?;
+            p.text(c, &tag, chip.x + 8.0, text_y + 1.0, 8.0, Fill::Solid(if selected { INK } else { ORANGE }), Align::Left)?;
+        }
         if selected {
             p.text(c, &title, area.x + 64.0, text_y, 12.0, title_color, Align::Left)?;
         } else {
@@ -406,7 +420,9 @@ fn monitor(p: &mut Painter<'_>, c: &mut WindowCanvas, ui: &mut Ui, app: &App<'_>
                 p.art(c, &game.name, screen, 1.0, (0.0, 0.0), 255)?;
             } else {
                 p.noise(c, screen, t, alpha(STATIC, 120))?;
-                let message = if state == ArtState::Loading || state == ArtState::Unknown {
+                let message = if !game.playable() {
+                    "TO FIX"
+                } else if state == ArtState::Loading || state == ArtState::Unknown {
                     "TUNING..."
                 } else if pending {
                     "TAKING A PICTURE..."
@@ -494,6 +510,26 @@ fn plate(p: &mut Painter<'_>, c: &mut WindowCanvas, ui: &mut Ui, app: &App<'_>) 
         let right = area.x + area.w - 140.0;
         p.text(c, &record, right, area.y + 52.0, 8.0, Fill::Solid(YELLOW), Align::Right)?;
         room -= p.measure(&record, 8.0) + 24.0;
+    }
+    if let Some(problem) = &game.problem {
+        // Why it does not play, where the details usually are.
+        let version = app.mame.map_or("", |mame| mame.version());
+        let reason = p.fit(&tr(ui.lang, &problem.describe(version)), 8.0, area.w - 150.0);
+        p.text(c, &reason, area.x + 20.0, area.y + 52.0, 8.0, Fill::Solid(ORANGE), Align::Left)?;
+        let label = tr(ui.lang, "TO FIX");
+        let width = p.measure(&label, 8.0) + 16.0;
+        let chip = rect(area.x + 20.0, area.y + 70.0, width, 23.0);
+        p.fill(c, chip, alpha(ORANGE, 40))?;
+        p.neon(c, chip, ORANGE, 0.0)?;
+        p.text(c, &label, chip.x + 8.0, area.y + 78.0, 8.0, Fill::Solid(ORANGE), Align::Left)?;
+        let help = p.fit(&tr(ui.lang, problem.hint()), 8.0, area.w - 190.0 - width);
+        p.text(c, &help, chip.x + width + 12.0, area.y + 78.0, 8.0, Fill::Solid(MUTED), Align::Left)?;
+        // START, greyed: a press says the reason.
+        let button = rect(area.x + area.w - 122.0, area.y + 18.0, 104.0, 72.0);
+        p.card(c, button, PLUM, if ui.hover == Some(Hit::Play) { YELLOW } else { MUTED })?;
+        p.label(c, "START", button.x + button.w / 2.0, button.y + 18.0, 16.0, Fill::Solid(MUTED), Align::Center)?;
+        p.hit(button, Hit::Play);
+        return Ok(());
     }
     let meta = p.fit(&meta.join("  -  "), 8.0, room);
     p.text(c, &meta, area.x + 20.0, area.y + 52.0, 8.0, Fill::Solid(LILAC), Align::Left)?;
@@ -702,6 +738,9 @@ fn options(p: &mut Painter<'_>, c: &mut WindowCanvas, ui: &mut Ui) -> Result<()>
     if ui.game_mods.is_some() {
         return game_mods(p, c, ui, area);
     }
+    if ui.my_data.is_some() {
+        return my_data(p, c, ui, area);
+    }
     p.label(c, "OPTIONS", area.x + area.w / 2.0, area.y + 22.0, 24.0, Fill::Stops(CHROME), Align::Center)?;
     let items = ui.options();
     let top = area.y + 66.0;
@@ -887,6 +926,121 @@ fn assistant(p: &mut Painter<'_>, c: &mut WindowCanvas, ui: &mut Ui, area: FRect
         _ => "",
     };
     p.text(c, &p.fit(&hint.to_uppercase(), 8.0, area.w - 40.0), cx, area.y + area.h - 34.0, 8.0, Fill::Solid(MINT), Align::Center)?;
+    Ok(())
+}
+
+/// Bytes as the screen says them: "7.6 MB", "1,2 GO".
+fn size_words(ui: &Ui, bytes: u64) -> String {
+    let (value, unit) = if bytes >= 1 << 30 { (bytes as f64 / (1u64 << 30) as f64, "{} GB") } else { (bytes as f64 / (1u64 << 20) as f64, "{} MB") };
+    let mut number = if value >= 10.0 { format!("{value:.0}") } else { format!("{value:.1}") };
+    if matches!(ui.lang, crate::i18n::Lang::Fr | crate::i18n::Lang::Es) {
+        number = number.replace('.', ",");
+    }
+    trf(ui.lang, unit, number)
+}
+
+/// Options > MY DATA: one folder, what is in it, what to keep; setups.
+fn my_data(p: &mut Painter<'_>, c: &mut WindowCanvas, ui: &mut Ui, area: FRect) -> Result<()> {
+    let Some(data) = &ui.my_data else { return Ok(()) };
+    let cx = area.x + area.w / 2.0;
+    let left = area.x + 34.0;
+    let width = area.w - 68.0;
+    p.label(c, "MY DATA", cx, area.y + 22.0, 24.0, Fill::Stops(CHROME), Align::Center)?;
+    p.text(c, "EVERYTHING INSERT PIZZA KEEPS IS IN ONE FOLDER:", cx, area.y + 64.0, 8.0, Fill::Solid(LILAC), Align::Center)?;
+    p.text(c, &p.fit(&data.folder, 8.0, width), cx, area.y + 82.0, 8.0, Fill::Solid(YELLOW), Align::Center)?;
+    // Three cards: the games, the setup, the rest.
+    let games = if data.to_fix > 0 {
+        format!("{}  -  {}  -  {}", trf(ui.lang, "{} GAMES", data.games), trf(ui.lang, "{} TO FIX", data.to_fix), size_words(ui, data.roms))
+    } else {
+        format!("{}  -  {}", trf(ui.lang, "{} GAMES", data.games), size_words(ui, data.roms))
+    };
+    let copy = match data.last_copy {
+        None => tr(ui.lang, "SAVED BY ITSELF EVERY DAY"),
+        Some(seconds) if seconds < 3600 => tr(ui.lang, "SAVED BY ITSELF EVERY DAY - LAST: JUST NOW"),
+        Some(seconds) if seconds < 86_400 => trf(ui.lang, "SAVED BY ITSELF EVERY DAY - LAST: {} H AGO", seconds / 3600),
+        Some(seconds) => trf(ui.lang, "SAVED BY ITSELF EVERY DAY - LAST: {} DAYS AGO", seconds / 86_400),
+    };
+    let cards = [
+        ("YOUR GAMES  (ROMS)", games, tr(ui.lang, "NOT IN YOUR SETUP FILE: KEEP A COPY OF THEM"), CYAN),
+        ("YOUR SETUP", tr(ui.lang, "SETTINGS, FAVORITES, MODS, HI-SCORES, SAVES"), copy, MINT),
+        ("THE REST", tr(ui.lang, "GAME PICTURES, LOGS, CACHES"), tr(ui.lang, "COMES BACK BY ITSELF"), LILAC),
+    ];
+    let mut y = area.y + 106.0;
+    for (title, line, note, color) in cards {
+        let card = rect(left, y, width, 84.0);
+        p.card(c, card, NIGHT, color)?;
+        p.text(c, title, card.x + 16.0, card.y + 14.0, 12.0, Fill::Solid(color), Align::Left)?;
+        p.text(c, &p.fit(&line, 8.0, card.w - 32.0), card.x + 16.0, card.y + 40.0, 8.0, Fill::Solid(WHITE), Align::Left)?;
+        p.text(c, &p.fit(&note, 8.0, card.w - 32.0), card.x + 16.0, card.y + 60.0, 8.0, Fill::Solid(MUTED), Align::Left)?;
+        y += 94.0;
+    }
+    let rows = super::Ui::MY_DATA_ROWS;
+    for (index, name) in rows.iter().enumerate() {
+        let y = area.y + area.h - 76.0 - (rows.len() - 1 - index) as f32 * 27.0;
+        let selected = index == ui.option;
+        let hovered = ui.hover == Some(Hit::OptionItem(index));
+        let row = rect(area.x + 16.0, y - 7.0, area.w - 32.0, 24.0);
+        if selected {
+            p.fill(c, row, PINK)?;
+        } else if hovered {
+            p.fill(c, row, Color::RGBA(255, 255, 255, 20))?;
+        }
+        p.text(c, name, row.x + 18.0, y + 2.0, 12.0, Fill::Solid(if selected { WHITE } else { YELLOW }), Align::Left)?;
+        p.text(c, ">", row.x + row.w - 20.0, y + 2.0, 12.0, Fill::Solid(if selected { WHITE } else { YELLOW }), Align::Right)?;
+        p.hit(row, Hit::OptionItem(index));
+    }
+    let hint = match rows.get(ui.option).copied() {
+        Some("SAVE MY SETUP") => "Settings, favorites, hi-scores, saves in one file",
+        Some("LOAD A SETUP") => "Your current setup is saved first, nothing is lost",
+        Some("OPEN THE FOLDER") => "Its READ ME says what each part is",
+        _ => "",
+    };
+    p.text(c, &p.fit(&tr(ui.lang, &hint.to_uppercase()), 8.0, area.w - 40.0), cx, area.y + area.h - 34.0, 8.0, Fill::Solid(MINT), Align::Center)?;
+    Ok(())
+}
+
+/// A ROM file for a game already in the library: replace it?
+fn replace_ask(p: &mut Painter<'_>, c: &mut WindowCanvas, ui: &mut Ui) -> Result<()> {
+    let Some(ask) = &ui.replace_ask else { return Ok(()) };
+    let t = ui.time;
+    p.fill(c, rect(0.0, 0.0, W, H), alpha(DEEP, 210))?;
+    p.clear_hits();
+    let area = rect(250.0, 170.0, 780.0, 360.0);
+    panel(p, c, area, YELLOW)?;
+    let cx = area.x + area.w / 2.0;
+    p.mascot(c, 3, area.x + 74.0, area.y + 74.0 - wave(t, 1.2).abs() * 6.0, 84.0, 0.0)?;
+    p.label(c, "ALREADY IN YOUR GAMES!", cx + 40.0, area.y + 30.0, 16.0, Fill::Stops(CHROME), Align::Center)?;
+    p.label(c, &p.fit(&ask.title, 16.0, area.w - 200.0), cx + 40.0, area.y + 66.0, 16.0, Fill::Stops(SUNSET), Align::Center)?;
+    let file = ask.path.file_name().map(|name| name.to_string_lossy().to_uppercase()).unwrap_or_default();
+    p.text(c, &p.fit(&trf(ui.lang, "REPLACE IT WITH {}?", &file), 8.0, area.w - 200.0), cx + 40.0, area.y + 104.0, 8.0, Fill::Solid(WHITE), Align::Center)?;
+    p.text(c, "THE ONE YOU HAD IS KEPT IN THE BACKUPS (MY DATA).", cx + 40.0, area.y + 124.0, 8.0, Fill::Solid(LILAC), Align::Center)?;
+    // Two buttons, then the box.
+    let buttons = [(0, "REPLACE", area.x + 110.0), (1, "KEEP THE ONE I HAD", area.x + area.w / 2.0 + 20.0)];
+    for (choice, label, x) in buttons {
+        let button = rect(x, area.y + 160.0, 290.0, 56.0);
+        let selected = ask.choice == choice;
+        let hovered = ui.hover == Some(Hit::Ask(choice));
+        p.card(c, button, if selected { PINK } else { CARD }, if hovered { YELLOW } else if selected { WHITE } else { LILAC })?;
+        p.label(c, label, button.x + button.w / 2.0, button.y + 21.0, 12.0, Fill::Solid(if selected { WHITE } else { LILAC }), Align::Center)?;
+        p.hit(button, Hit::Ask(choice));
+    }
+    let row = rect(area.x + 110.0, area.y + 240.0, area.w - 220.0, 34.0);
+    let selected = ask.choice == 2;
+    if selected {
+        p.fill(c, row, alpha(PINK, 120))?;
+    } else if ui.hover == Some(Hit::Ask(2)) {
+        p.fill(c, row, Color::RGBA(255, 255, 255, 20))?;
+    }
+    let tick = rect(row.x + 12.0, row.y + 7.0, 20.0, 20.0);
+    p.card(c, tick, NIGHT, if selected { WHITE } else { LILAC })?;
+    if ask.dont_ask {
+        p.text(c, "X", tick.x + 6.0, tick.y + 6.0, 8.0, Fill::Solid(YELLOW), Align::Left)?;
+    }
+    p.text(c, &p.fit(&tr(ui.lang, "DON'T ASK AGAIN UNTIL INSERT PIZZA CLOSES"), 8.0, row.w - 60.0), tick.x + 34.0, row.y + 13.0, 8.0, Fill::Solid(if selected { WHITE } else { LILAC }), Align::Left)?;
+    p.hit(row, Hit::Ask(2));
+    let waiting = ui.drops.len();
+    let hint = if waiting > 0 { trf(ui.lang, "LEFT/RIGHT: CHOOSE - DOWN: THE BOX - {} MORE FILES WAITING", waiting) } else { tr(ui.lang, "LEFT/RIGHT: CHOOSE - DOWN: THE BOX - ENTER: OK") };
+    p.text(c, &p.fit(&hint, 8.0, area.w - 40.0), cx, area.y + area.h - 34.0, 8.0, Fill::Solid(MINT), Align::Center)?;
     Ok(())
 }
 

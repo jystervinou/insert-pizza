@@ -173,6 +173,37 @@ pub struct GameMods {
     pub confirm: Option<usize>,
 }
 
+/// A ROM file dropped or picked for a game already in the library: the owner
+/// says whether it replaces the one there.
+pub struct ReplaceAsk {
+    pub path: std::path::PathBuf,
+    /// The game's title, or its set name.
+    pub title: String,
+    /// 0: replace, 1: keep the one there, 2: the "don't ask again" box.
+    pub choice: usize,
+    pub dont_ask: bool,
+}
+
+/// Options > MY DATA: where everything is, what to keep, setups.
+pub struct MyData {
+    /// The data folder, with ~ for the home folder.
+    pub folder: String,
+    pub games: usize,
+    pub to_fix: usize,
+    /// Bytes in the ROM folder.
+    pub roms: u64,
+    /// Seconds since the last automatic copy of the setup.
+    pub last_copy: Option<u64>,
+}
+
+impl MyData {
+    /// The games' counts, again when the library has changed.
+    fn count(&mut self, games: &[Game]) {
+        self.to_fix = games.iter().filter(|game| !game.playable()).count();
+        self.games = games.len() - self.to_fix;
+    }
+}
+
 pub struct OptionItem {
     pub label: &'static str,
     pub value: String,
@@ -238,6 +269,19 @@ pub struct Ui {
     pub game_mods: Option<GameMods>,
     /// The game selected when the options opened, if it has mods: (name, title).
     pub mods_target: Option<(String, String)>,
+    /// Options > MY DATA, when open.
+    pub my_data: Option<MyData>,
+    /// ROM files dropped or picked, waiting to be added.
+    pub drops: Vec<std::path::PathBuf>,
+    /// ROM files ready to add, each with whether it replaces the one there.
+    pub to_add: Vec<(std::path::PathBuf, bool)>,
+    /// The question about a game already in the library.
+    pub replace_ask: Option<ReplaceAsk>,
+    /// The answer to keep giving until Insert Pizza closes (replace or keep),
+    /// once "don't ask again" was ticked.
+    pub replace_answer: Option<bool>,
+    /// Games just added: their check says whether they play.
+    pub checking: Vec<String>,
     records_feed: Option<std::sync::mpsc::Receiver<Vec<(String, scores::Record)>>>,
 }
 
@@ -388,6 +432,11 @@ impl Ui {
         self.face_until = self.time + seconds;
     }
 
+    /// A message already in the screen's language.
+    pub fn toast_as_is(&mut self, text: String, good: bool) {
+        self.toast = Some(Toast { text, at: self.time, good });
+    }
+
     pub fn toast(&mut self, text: impl Into<String>, good: bool) {
         self.toast = Some(Toast {
             text: i18n::tr(self.lang, &text.into()),
@@ -490,8 +539,7 @@ impl Ui {
             },
             OptionItem { label: "GET FREE GAMES", value: ">".into(), hint: "10 arcade games offered by their authors (mamedev.org)" },
             OptionItem { label: "ADD GAME FILES", value: ">".into(), hint: "Pick ROM .zip files, or drop them on this window" },
-            OptionItem { label: "SAVE MY SETUP", value: ">".into(), hint: "Settings, favorites, hi-scores, saves in one file" },
-            OptionItem { label: "LOAD A SETUP", value: ">".into(), hint: "Your current setup is saved first, nothing is lost" },
+            OptionItem { label: "MY DATA", value: ">".into(), hint: "Where your games and saves are. Save or load your setup" },
             OptionItem { label: "QUIT INSERT PIZZA", value: ">".into(), hint: "See you soon!" },
         ]);
         items
@@ -857,6 +905,12 @@ pub fn run(app: &mut App<'_>) -> Result<Exit> {
         modded: std::collections::BTreeMap::new(),
         game_mods: None,
         mods_target: None,
+        my_data: None,
+        drops: Vec::new(),
+        to_add: Vec::new(),
+        replace_ask: None,
+        replace_answer: None,
+        checking: Vec::new(),
     };
     if app.mame.is_none() {
         // The sample library comes with sample records.
@@ -879,10 +933,16 @@ pub fn run(app: &mut App<'_>) -> Result<Exit> {
     if ui.mode == Mode::Boot {
         sound.play(Effect::Boot);
     }
+    // The guide to the data folder, in the screen's language.
+    if let (Some(mame), None) = (app.mame, app.screenshot) {
+        if let Err(error) = data_files::write_readme(app.data, ui.lang, mame.version()) {
+            eprintln!("read me: {error:#}");
+        }
+    }
     let first_tip = tips(&ui).remove(0);
     ui.say(&first_tip, 0, 0.0);
     if let Some(snapper) = app.snapper {
-        snapper.request(app.data, &app.library.games);
+        snapper.request(app.data, &app.library.ready().cloned().collect::<Vec<_>>());
     }
     let mut network: Option<(Remote, String)> = None;
     sync_remote(&mut ui, app, &mut network);
@@ -906,6 +966,17 @@ pub fn run(app: &mut App<'_>) -> Result<Exit> {
                 ui.mode = Mode::Options;
                 ui.assistant.open = true;
                 ui.assistant.access.on = true;
+            }
+            "data" => {
+                ui.mode = Mode::Options;
+                ui.option = ui.option_index("MY DATA");
+                open_my_data(&mut ui, app);
+            }
+            "replace" => {
+                if let Some(game) = ui.selected(&app.library.games) {
+                    let title = game.short_title().to_uppercase();
+                    ui.replace_ask = Some(ReplaceAsk { path: format!("{}.zip", game.name).into(), title, choice: 0, dont_ask: true });
+                }
             }
             "attract" => {
                 start_attract(&mut ui, app);
@@ -957,18 +1028,27 @@ pub fn run(app: &mut App<'_>) -> Result<Exit> {
         }
         if app.library.poll() {
             ui.rebuild(&app.library.games);
+            if let Some(data) = ui.my_data.as_mut() {
+                data.count(&app.library.games);
+            }
             if !app.library.scanning() {
                 if let Some(snapper) = app.snapper.filter(|_| ui.quick.snapshots) {
-                    snapper.request(app.data, &app.library.games);
+                    snapper.request(app.data, &app.library.ready().cloned().collect::<Vec<_>>());
                 }
                 if let Some(error) = app.library.error.take() {
                     ui.toast(error, false);
+                } else {
+                    report_check(&mut ui, app, &mut sound);
                 }
             }
         }
         if let Some(completed) = maintenance.poll() {
             ui.busy = None;
-            if let Some(completed) = completed {
+            if let Some(completed) = completed.filter(|completed| completed.picked.is_empty() || {
+                ui.drops.extend(completed.picked.iter().cloned());
+                false
+            }) {
+                ui.checking.extend(completed.names.iter().cloned());
                 ui.toast(completed.message.clone(), !completed.message.starts_with("COULD") && !completed.message.starts_with("NOT"));
                 if completed.reloaded {
                     ui.saved = app.store.load()?;
@@ -1211,7 +1291,7 @@ pub fn run(app: &mut App<'_>) -> Result<Exit> {
                                 clicks.push((hit, count));
                             } else if ui.mode == Mode::Attract || ui.mode == Mode::Boot {
                                 inputs.push(Input::Back);
-                            } else if ui.mode == Mode::Options {
+                            } else if ui.mode == Mode::Options && ui.replace_ask.is_none() {
                                 clicks.push((Hit::Close, 1));
                             }
                         }
@@ -1257,12 +1337,10 @@ pub fn run(app: &mut App<'_>) -> Result<Exit> {
                     }
                 }
                 Event::DropFile { filename, .. } => {
+                    // Several files dropped at once come one event each: all
+                    // are added, after a question for any game already there.
                     ui.idle_since = now;
-                    if !maintenance.busy() {
-                        let receiver = maintenance::import_dropped(app.data, vec![filename.into()]);
-                        maintenance.watch(Kind::Import, receiver);
-                        ui.busy = Some("ADDING GAMES...".into());
-                    }
+                    ui.drops.push(filename.into());
                 }
                 Event::AudioDeviceAdded { .. } | Event::AudioDeviceRemoved { .. } => ui.sound_route_due = true,
                 Event::Display { display_event, .. } => {
@@ -1301,6 +1379,40 @@ pub fn run(app: &mut App<'_>) -> Result<Exit> {
         if want_cursor != cursor_shown {
             sdl.mouse().show_cursor(want_cursor);
             cursor_shown = want_cursor;
+        }
+
+        // ROM files dropped or picked: the new ones go in; a game already in
+        // the library waits for the owner's answer, unless given for the session.
+        if ui.replace_ask.is_none() && !maintenance.busy() {
+            while ui.replace_ask.is_none() && !ui.drops.is_empty() {
+                let path = ui.drops.remove(0);
+                match (data_files::already_there(app.data, &path), ui.replace_answer) {
+                    (None, _) => ui.to_add.push((path, false)),
+                    (Some(_), Some(replace)) => {
+                        if replace {
+                            ui.to_add.push((path, true));
+                        }
+                    }
+                    (Some(name), None) => {
+                        let title = app
+                            .library
+                            .games
+                            .iter()
+                            .find(|game| game.name == name)
+                            .map_or_else(|| name.to_uppercase(), |game| game.short_title().to_uppercase());
+                        if ui.mode == Mode::Attract {
+                            stop_attract(&mut ui);
+                        }
+                        ui.replace_ask = Some(ReplaceAsk { path, title, choice: 0, dont_ask: false });
+                        sound.play(Effect::Open);
+                    }
+                }
+            }
+            if ui.replace_ask.is_none() && !ui.to_add.is_empty() {
+                let files = std::mem::take(&mut ui.to_add);
+                maintenance.watch(Kind::Import, maintenance::import_dropped(app.data, files));
+                ui.busy = Some("ADDING GAMES...".into());
+            }
         }
 
         // Actions ---------------------------------------------------------------
@@ -1362,10 +1474,20 @@ pub fn run(app: &mut App<'_>) -> Result<Exit> {
                     ui.option = index;
                     inputs.push(Input::ChangeView(1));
                 }
+                Hit::Ask(choice) => {
+                    if let Some(ask) = ui.replace_ask.as_mut() {
+                        ask.choice = choice;
+                        inputs.push(Input::Play);
+                    }
+                }
             }
         }
 
         for input in inputs {
+            if ui.replace_ask.is_some() {
+                replace_input(&mut ui, input, &mut sound);
+                continue;
+            }
             if ui.mode == Mode::Boot || ui.mode == Mode::Attract {
                 // Any input wakes the cabinet up; it is not acted on.
                 if ui.mode == Mode::Attract {
@@ -1483,12 +1605,13 @@ pub fn run(app: &mut App<'_>) -> Result<Exit> {
                     }
                 }
                 Input::Random => {
-                    if ui.rows.len() > 1 {
+                    let playable: Vec<usize> = (0..ui.rows.len()).filter(|&row| games[ui.rows[row]].playable()).collect();
+                    if playable.len() > 1 {
                         exit_search(&mut ui, canvas.window(), &video);
                         ui.mode = Mode::Roulette;
                         ui.roulette_start = now;
                         ui.roulette_next = now;
-                        ui.roulette_target = (ui.random() % ui.rows.len() as u64) as usize;
+                        ui.roulette_target = playable[(ui.random() % playable.len() as u64) as usize];
                         ui.say("ROULETTE! DOKI DOKI...", 3, 2.5);
                         sound.play(Effect::Coin);
                     }
@@ -1597,7 +1720,7 @@ pub fn run(app: &mut App<'_>) -> Result<Exit> {
                 sound.play(Effect::Move);
             }
         }
-        if matches!(ui.mode, Mode::Browse) && now - ui.idle_since > ATTRACT_AFTER && app.screenshot.is_none() && focused {
+        if matches!(ui.mode, Mode::Browse) && now - ui.idle_since > ATTRACT_AFTER && app.screenshot.is_none() && focused && ui.replace_ask.is_none() {
             start_attract(&mut ui, app);
         }
         if ui.mode == Mode::Browse && now - ui.words_at > 9.0 {
@@ -1673,7 +1796,13 @@ pub fn run(app: &mut App<'_>) -> Result<Exit> {
 
         // Launch after presenting, so the GET READY screen is visible.
         if play_now && ui.mode != Mode::Options {
-            if let Some(game) = ui.selected(&app.library.games).cloned() {
+            if let Some(problem) = ui.selected(&app.library.games).and_then(|game| game.problem.clone()) {
+                // Not with this MAME: the reason, not a failed launch.
+                let version = app.mame.map_or("", |mame| mame.version());
+                ui.toast(problem.describe(version), false);
+                ui.say("THIS ONE NEEDS FIXING...", 1, 3.0);
+                sound.play(Effect::Deny);
+            } else if let Some(game) = ui.selected(&app.library.games).cloned() {
                 exit_search(&mut ui, canvas.window(), &video);
                 ui.saved.view = ui.shelf.view();
                 let _ = app.store.save_focus(&ui.saved);
@@ -1799,9 +1928,9 @@ fn tips(ui: &Ui) -> Vec<String> {
 fn start_attract(ui: &mut Ui, app: &App<'_>) {
     ui.mode = Mode::Attract;
     ui.attract_since = ui.time;
-    let count = app.library.games.len();
+    let playable: Vec<usize> = (0..app.library.games.len()).filter(|&id| app.library.games[id].playable()).collect();
     ui.attract_picks = (0..12)
-        .map(|_| if count == 0 { 0 } else { (ui.random() % count as u64) as usize })
+        .map(|_| if playable.is_empty() { 0 } else { playable[(ui.random() % playable.len() as u64) as usize] })
         .collect();
     ui.top_played = app
         .store
@@ -2039,6 +2168,166 @@ fn sync_remote(ui: &mut Ui, app: &App<'_>, running: &mut Option<(Remote, String)
     }
 }
 
+/// The answer to "already in your games: replace it?".
+fn replace_input(ui: &mut Ui, input: Input, sound: &mut Sound) {
+    let Some(ask) = ui.replace_ask.as_mut() else { return };
+    let replace = match input {
+        Input::Alphabet(_) if ask.choice < 2 => {
+            ask.choice = 1 - ask.choice;
+            sound.play(Effect::Move);
+            return;
+        }
+        Input::Move(offset) => {
+            ask.choice = if offset > 0 { 2 } else { 0 };
+            sound.play(Effect::Move);
+            return;
+        }
+        Input::Favorite => {
+            ask.dont_ask = !ask.dont_ask;
+            sound.play(Effect::List);
+            return;
+        }
+        Input::Play if ask.choice == 2 => {
+            ask.dont_ask = !ask.dont_ask;
+            sound.play(Effect::List);
+            return;
+        }
+        Input::Play => ask.choice == 0,
+        Input::Back => false,
+        _ => return,
+    };
+    let Some(ask) = ui.replace_ask.take() else { return };
+    if ask.dont_ask {
+        ui.replace_answer = Some(replace);
+    }
+    if replace {
+        ui.to_add.push((ask.path, true));
+        sound.play(Effect::Coin);
+    } else {
+        ui.toast(i18n::trf(ui.lang, "{}: YOU KEEP THE ONE YOU HAD", &ask.title), true);
+        sound.play(Effect::Unfavorite);
+    }
+}
+
+/// After a check of the library: a new MAME, and games just added that do
+/// not play, are said.
+fn report_check(ui: &mut Ui, app: &mut App<'_>, sound: &mut Sound) {
+    let version = app.mame.map_or("", |mame| mame.version()).to_owned();
+    let to_fix = app.library.games.iter().filter(|game| !game.playable()).count();
+    if app.library.mame_change.take().is_some() {
+        if to_fix == 0 {
+            ui.toast(i18n::trf(ui.lang, "MAME UPDATED TO {}: ALL YOUR GAMES STILL WORK!", &version), true);
+            ui.say("ALL GOOD! IKUZO!", 2, 3.0);
+        } else {
+            let text = format!("MAME UPDATED TO {version}: {to_fix} GAMES TO FIX (GREY IN THE LIST)");
+            ui.toast(text, false);
+            ui.say("SOME GAMES NEED FIXING...", 1, 3.0);
+        }
+        return;
+    }
+    let names = std::mem::take(&mut ui.checking);
+    let broken: Vec<&Game> = app.library.games.iter().filter(|game| names.contains(&game.name) && !game.playable()).collect();
+    if let Some(game) = broken.first() {
+        let reason = game.problem.as_ref().map(|problem| i18n::tr(ui.lang, &problem.describe(&version))).unwrap_or_default();
+        let mut text = format!("{}: {reason}", game.short_title().to_uppercase());
+        if broken.len() > 1 {
+            text.push_str(&i18n::trf(ui.lang, " (+{} MORE)", broken.len() - 1));
+        }
+        ui.toast_as_is(text, false);
+        ui.say("THIS ONE NEEDS FIXING...", 1, 3.0);
+        sound.play(Effect::Deny);
+    }
+}
+
+/// Options > MY DATA: what is where, worked out when the page opens.
+fn open_my_data(ui: &mut Ui, app: &App<'_>) {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let folder = match home.as_deref().and_then(|home| app.data.strip_prefix(home).ok()) {
+        Some(inside) => format!("~/{}", inside.display()),
+        None => app.data.display().to_string(),
+    };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_secs());
+    let last_copy = setup::list(app.data)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|backup| backup.automatic)
+        .map(|backup| now.saturating_sub(backup.created));
+    let mut data = MyData { folder, games: 0, to_fix: 0, roms: folder_size(&app.data.join("roms")), last_copy };
+    data.count(&app.library.games);
+    ui.my_data = Some(data);
+    if let Some(mame) = app.mame {
+        if let Err(error) = data_files::write_readme(app.data, ui.lang, mame.version()) {
+            eprintln!("read me: {error:#}");
+        }
+    }
+    ui.option = 0;
+}
+
+fn folder_size(folder: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(folder) else { return 0 };
+    entries
+        .filter_map(Result::ok)
+        .map(|entry| match entry.metadata() {
+            Ok(meta) if meta.is_dir() => folder_size(&entry.path()),
+            Ok(meta) => meta.len(),
+            Err(_) => 0,
+        })
+        .sum()
+}
+
+impl Ui {
+    /// Rows of the MY DATA page.
+    pub const MY_DATA_ROWS: [&'static str; 4] = ["SAVE MY SETUP", "LOAD A SETUP", "OPEN THE FOLDER", "BACK"];
+}
+
+fn my_data_input(
+    ui: &mut Ui,
+    app: &App<'_>,
+    input: Input,
+    sound: &mut Sound,
+    maintenance: &mut Maintenance,
+    window: &Window,
+) {
+    let rows = Ui::MY_DATA_ROWS;
+    let close = |ui: &mut Ui, sound: &mut Sound| {
+        ui.my_data = None;
+        ui.option = ui.option_index("MY DATA");
+        sound.play(Effect::Unfavorite);
+    };
+    match input {
+        Input::Move(offset) => {
+            ui.option = (ui.option as isize + offset).rem_euclid(rows.len() as isize) as usize;
+            sound.play(Effect::Move);
+        }
+        Input::Back | Input::Options => close(ui, sound),
+        Input::Play => match rows.get(ui.option).copied() {
+            Some("SAVE MY SETUP") => {
+                ui.my_data = None;
+                ui.mode = Mode::Browse;
+                start_import(ui, maintenance, window, app.data, Kind::SaveSetup);
+            }
+            Some("LOAD A SETUP") => {
+                if let Some(game) = setup::game_running(app.store.connection()) {
+                    ui.toast(i18n::trf(ui.lang, "{} IS RUNNING", game), false);
+                } else {
+                    ui.my_data = None;
+                    ui.mode = Mode::Browse;
+                    start_import(ui, maintenance, window, app.data, Kind::LoadSetup);
+                }
+            }
+            Some("OPEN THE FOLDER") => {
+                let program = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+                match std::process::Command::new(program).arg(app.data).spawn() {
+                    Ok(_) => sound.play(Effect::Open),
+                    Err(error) => ui.toast(format!("{error:#}").to_uppercase(), false),
+                }
+            }
+            _ => close(ui, sound),
+        },
+        _ => {}
+    }
+}
+
 fn options_input(
     ui: &mut Ui,
     app: &mut App<'_>,
@@ -2053,6 +2342,10 @@ fn options_input(
     }
     if ui.game_mods.is_some() {
         game_mods_input(ui, app, input, sound);
+        return OptionOutcome::None;
+    }
+    if ui.my_data.is_some() {
+        my_data_input(ui, app, input, sound, maintenance, window);
         return OptionOutcome::None;
     }
     let count = ui.options().len();
@@ -2132,17 +2425,10 @@ fn options_input(
             ui.mode = Mode::Browse;
             start_import(ui, maintenance, window, app.data, Kind::Import);
         }
-        "SAVE MY SETUP" if step > 0 => {
-            ui.mode = Mode::Browse;
-            start_import(ui, maintenance, window, app.data, Kind::SaveSetup);
-        }
-        "LOAD A SETUP" if step > 0 => {
-            if let Some(game) = setup::game_running(connection) {
-                ui.toast(i18n::trf(ui.lang, "{} IS RUNNING", game), false);
-            } else {
-                ui.mode = Mode::Browse;
-                start_import(ui, maintenance, window, app.data, Kind::LoadSetup);
-            }
+        "MY DATA" if step > 0 => {
+            open_my_data(ui, app);
+            sound.play(Effect::Open);
+            return OptionOutcome::None;
         }
         "QUIT INSERT PIZZA" if step > 0 => return OptionOutcome::Quit,
         _ => {}
