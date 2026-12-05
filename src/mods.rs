@@ -1125,19 +1125,9 @@ fn free_name(existing: &[Mod], wanted: &str) -> String {
 
 /// Where shared mods go: the desktop, where people look for a file to send.
 pub fn share_folder(data: &std::path::Path) -> std::path::PathBuf {
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    let desktop = if cfg!(target_os = "linux") {
-        std::process::Command::new("xdg-user-dir")
-            .arg("DESKTOP")
-            .output()
-            .ok()
-            .map(|output| std::path::PathBuf::from(String::from_utf8_lossy(&output.stdout).trim()))
-            .filter(|path| path.is_dir() && Some(path) != home.as_ref())
-            .or_else(|| home.as_ref().map(|home| home.join("Desktop")))
-    } else {
-        home.as_ref().map(|home| home.join("Desktop"))
-    };
-    desktop.filter(|path| path.is_dir()).or(home.filter(|path| path.is_dir())).unwrap_or_else(|| data.join("shared"))
+    crate::platform::folder(crate::platform::Folder::Desktop)
+        .or_else(|| crate::platform::home().filter(|path| path.is_dir()))
+        .unwrap_or_else(|| data.join("shared"))
 }
 
 /// Write one of `game`'s mods to a file in `folder`. A file of the same name

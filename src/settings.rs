@@ -65,7 +65,7 @@ pub const SPECS: &[Spec] = &[
         key: PROFILE,
         kind: Kind::Choice(&["auto", "keyboard", "arcade"]),
         per_game: true,
-        summary: "Keyboard layout. 'auto' (default) = 'arcade' when an arcade stick keyboard encoder (X-Arcade Tankstick, I-PAC...) is plugged in or on a dedicated cabinet (a Raspberry Pi, or Linux with no desktop), otherwise 'keyboard' (Macs and Linux desktops such as Omarchy). 'keyboard' = laptop friendly: arrows move, Z X C / A S D are buttons 1-6, Enter starts, Esc quits. 'arcade' = MAME's classic keys (Ctrl, Alt, Space, Shift...), which is what an X-Arcade Tankstick in keyboard mode sends. Gamepads work in both.",
+        summary: "Keyboard layout. 'auto' (default) = 'arcade' when an arcade stick keyboard encoder (X-Arcade Tankstick, I-PAC...) is plugged in or on a dedicated cabinet (a Raspberry Pi, or Linux with no desktop), otherwise 'keyboard' (Macs, Windows PCs and Linux desktops such as Omarchy). 'keyboard' = laptop friendly: arrows move, Z X C / A S D are buttons 1-6, Enter starts, Esc quits. 'arcade' = MAME's classic keys (Ctrl, Alt, Space, Shift...), which is what an X-Arcade Tankstick in keyboard mode sends. Gamepads work in both.",
     },
     Spec {
         key: FREEPLAY,
@@ -150,7 +150,7 @@ pub fn spec(key: &str) -> Option<&'static Spec> {
 pub fn default_value(key: &str) -> Option<&'static str> {
     Some(match key {
         PROFILE | LANGUAGE | SOUND_OUTPUT => "auto",
-        EFFECT if cfg!(target_os = "macos") => "crt",
+        EFFECT if cfg!(any(target_os = "macos", windows)) => "crt",
         EFFECT => "sharp",
         VOLUME | MARGIN => "0",
         FREEPLAY | HISCORES | OVERLAY | SOUNDS | SNAPSHOTS => "on",

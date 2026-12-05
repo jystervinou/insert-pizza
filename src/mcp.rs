@@ -80,7 +80,7 @@ pub fn serve(data: PathBuf, mame_path: PathBuf, allow_other: bool) -> Result<()>
 impl Server {
     pub fn open(data: PathBuf, mame_path: PathBuf, allow_other: bool) -> Result<Server> {
         fs::create_dir_all(&data)?;
-        let data = data.canonicalize()?;
+        let data = crate::platform::canonical(&data)?;
         let store = Store::open(&data.join(setup::DATABASE))?;
         Ok(Server {
             data,
@@ -1649,7 +1649,7 @@ fn download_picture(url: &str) -> Result<Vec<u8>> {
             IpAddr::V4(ip) => format!("::{ip}:{port}"),
             IpAddr::V6(ip) => format!("::[{ip}]:{port}"),
         };
-        let output = std::process::Command::new("curl")
+        let output = crate::platform::command("curl")
             .args(["-fsS", "--proto", "=http,https", "--max-time", "60", "--max-filesize"])
             .arg(MAX_PICTURE.to_string())
             .arg("--connect-to")

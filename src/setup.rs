@@ -13,7 +13,6 @@ use serde_json::json;
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -71,7 +70,7 @@ pub fn save(data: &Path, destination: &Path) -> Result<PathBuf> {
         .filter(|parent| !parent.as_os_str().is_empty())
         .map_or_else(|| PathBuf::from("."), Path::to_owned);
     fs::create_dir_all(&parent)?;
-    let parent = parent.canonicalize()?;
+    let parent = crate::platform::canonical(&parent)?;
     let destination = parent.join(destination.file_name().context("Choose a file name")?);
     ensure!(!destination.exists(), "{} already exists. Choose another name.", destination.display());
     for name in STATE {
@@ -103,7 +102,7 @@ pub fn save(data: &Path, destination: &Path) -> Result<PathBuf> {
     )?;
 
     let staged = tempfile::NamedTempFile::new_in(&parent)?;
-    let output = Command::new("tar")
+    let output = crate::platform::command("tar")
         .arg("-czf")
         .arg(staged.path())
         .arg("-C")
@@ -187,7 +186,7 @@ pub fn list(data: &Path) -> Result<Vec<Backup>> {
 /// automatically first; its path is returned so the load can be undone.
 pub fn load(data: &Path, archive: &Path) -> Result<PathBuf> {
     ensure!(archive.is_file(), "{} is not a setup file", archive.display());
-    let listing = Command::new("tar")
+    let listing = crate::platform::command("tar")
         .arg("-tzf")
         .arg(archive)
         .output()
@@ -218,7 +217,7 @@ pub fn load(data: &Path, archive: &Path) -> Result<PathBuf> {
     ensure!(has_database, "This file is not an Insert Pizza setup (no settings inside).");
 
     let staging = tempfile::tempdir_in(data)?;
-    let output = Command::new("tar")
+    let output = crate::platform::command("tar")
         .arg("-xzf")
         .arg(archive)
         .arg("-C")
@@ -349,7 +348,7 @@ pub fn repair_database(data: &Path) -> Result<Option<String>> {
     }
     for backup in list(data)? {
         let staging = tempfile::tempdir_in(data)?;
-        let unpacked = Command::new("tar")
+        let unpacked = crate::platform::command("tar")
             .arg("-xzf")
             .arg(&backup.path)
             .arg("-C")
@@ -431,7 +430,7 @@ mod tests {
         Store::open(&data.join(DATABASE))?.toggle_favorite("gridlee")?;
         let saved = save(data, &data.join("elsewhere/mine"))?;
         assert_eq!(saved.extension().unwrap(), EXTENSION);
-        let listing = Command::new("tar").arg("-tzf").arg(&saved).output()?;
+        let listing = crate::platform::command("tar").arg("-tzf").arg(&saved).output()?;
         let mut entries: Vec<String> = String::from_utf8_lossy(&listing.stdout).lines().map(str::to_owned).collect();
         entries.sort();
         assert_eq!(entries, [MANIFEST, DATABASE]);

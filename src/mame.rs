@@ -171,11 +171,11 @@ const HOST_MACHINE: &str = "pong";
 impl Mame {
     pub fn open(executable: &Path, data: &Path, allow_other: bool) -> Result<Self> {
         let executable = if executable.is_absolute() || executable.components().count() > 1 {
-            executable.canonicalize()?
+            crate::platform::canonical(executable)?
         } else {
             executable.to_owned()
         };
-        let output = Command::new(&executable)
+        let output = crate::platform::command(&executable)
             .arg("-help")
             .env("SDL_MAC_BACKGROUND_APP", "1")
             .output()
@@ -218,23 +218,34 @@ impl Mame {
         self.share.as_deref()
     }
 
+    /// `path` as MAME, which runs in the data folder, is given it (see
+    /// `platform::for_mame`).
+    fn seen(&self, path: &Path) -> PathBuf {
+        crate::platform::for_mame(&self.data, path)
+    }
+
     fn command(&self) -> Command {
-        let mut command = Command::new(&self.executable);
+        self.command_in(&self.data)
+    }
+
+    /// MAME started in `folder` (the data folder, unless told otherwise).
+    fn command_in(&self, folder: &Path) -> Command {
+        let mut command = crate::platform::command(&self.executable);
         // MAME uses a semicolon-delimited list even on Unix.
         command
-            .current_dir(&self.data)
+            .current_dir(folder)
             .env("SDL_VIDEO_MAC_FULLSCREEN_SPACES", "0")
             .args(["-noreadconfig", "-rompath", "roms"]);
         if let Some(share) = &self.share {
-            for (option, folder) in [
+            for (option, subfolder) in [
                 ("-pluginspath", "plugins"),
                 ("-bgfx_path", "bgfx"),
                 ("-artpath", "artwork"),
                 ("-languagepath", "language"),
             ] {
-                let path = share.join(folder);
+                let path = share.join(subfolder);
                 if path.is_dir() {
-                    command.arg(option).arg(path);
+                    command.arg(option).arg(crate::platform::for_mame(folder, &path));
                 }
             }
         }
@@ -247,11 +258,11 @@ impl Mame {
         let size = crate::mods::write_art(mods, vertical, folder)?;
         let mut paths = std::ffi::OsString::new();
         if let Some(artwork) = self.share.as_ref().map(|share| share.join("artwork")).filter(|path| path.is_dir()) {
-            paths.push(artwork);
+            paths.push(self.seen(&artwork));
             // MAME uses a semicolon-delimited list even on Unix.
             paths.push(";");
         }
-        paths.push(folder);
+        paths.push(self.seen(folder));
         let arguments = vec![
             "-artpath".into(),
             paths,
@@ -295,7 +306,11 @@ impl Mame {
     }
 
     fn background(&self) -> Command {
-        let mut command = self.command();
+        self.background_in(&self.data)
+    }
+
+    fn background_in(&self, folder: &Path) -> Command {
+        let mut command = self.command_in(folder);
         command
             .env("SDL_MAC_BACKGROUND_APP", "1")
             .env("SDL_VIDEO_DRIVER", "dummy")
@@ -388,7 +403,7 @@ impl Mame {
         if session.launch.mods.is_empty() {
             let _ = fs::remove_file(self.data.join("logs/mods.txt"));
         }
-        script.write_all(play_script(session, &self.data).as_bytes())?;
+        script.write_all(play_script(session, &self.data, &|path| self.seen(path)).as_bytes())?;
         script.flush()?;
         // A mod's picture behind the game: the newest one switched on.
         let art = tempfile::Builder::new().prefix(".insert-pizza-art-").tempdir_in(&self.data)?;
@@ -428,7 +443,7 @@ impl Mame {
                 .args(launch_arguments(session, effect))
                 .args(&backdrop)
                 .arg("-autoboot_script")
-                .arg(script.path())
+                .arg(self.seen(script.path()))
                 .stdout(Stdio::from(sink.try_clone()?))
                 .stderr(Stdio::from(sink))
                 .status()
@@ -489,13 +504,13 @@ impl Mame {
                 "%i",
             ])
             .arg("-snapshot_directory")
-            .arg(&shots)
+            .arg(self.seen(&shots))
             .args(["-cfg_directory", "-nvram_directory", "-diff_directory", "-state_directory"]
                 .into_iter()
-                .flat_map(|option| [std::ffi::OsString::from(option), work.join("scratch").into_os_string()])
+                .flat_map(|option| [std::ffi::OsString::from(option), self.seen(&work.join("scratch")).into_os_string()])
                 .collect::<Vec<std::ffi::OsString>>())
             .arg("-autoboot_script")
-            .arg(&script)
+            .arg(self.seen(&script))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -535,21 +550,22 @@ impl Mame {
         let report = work.join("scores.txt");
         let quoted: Vec<String> = sets.iter().filter(|set| valid_name(set)).map(|set| lua_string(set)).collect();
         let script = work.join("scores.lua");
+        // MAME runs in `work` here.
+        let seen = |path: &Path| crate::platform::for_mame(work, path);
         fs::write(
             &script,
             format!(
                 "INSERT_PIZZA = {{ decoder = {}, definitions = {}, out = {}, sets = {{ {} }} }}\n{SCORES_SCRIPT}",
-                lua_string(&decoder.to_string_lossy()),
-                lua_string(&definitions.to_string_lossy()),
-                lua_string(&report.to_string_lossy()),
+                lua_string(&seen(&decoder).to_string_lossy()),
+                lua_string(&seen(definitions).to_string_lossy()),
+                lua_string(&seen(&report).to_string_lossy()),
                 quoted.join(", "),
             ),
         )?;
         let scratch = work.join("scratch");
         fs::create_dir_all(&scratch)?;
         let mut child = self
-            .background()
-            .current_dir(work)
+            .background_in(work)
             .arg(HOST_MACHINE)
             .args([
                 "-video", "none", "-sound", "none", "-nothrottle", "-skip_gameinfo", "-noplugins",
@@ -557,13 +573,13 @@ impl Mame {
                 "-seconds_to_run", "120",
             ])
             .arg("-nvram_directory")
-            .arg(work.join("nvram"))
+            .arg(seen(&work.join("nvram")))
             .args(["-cfg_directory", "-diff_directory", "-state_directory", "-snapshot_directory"]
                 .into_iter()
-                .flat_map(|option| [std::ffi::OsString::from(option), scratch.clone().into_os_string()])
+                .flat_map(|option| [std::ffi::OsString::from(option), seen(&scratch).into_os_string()])
                 .collect::<Vec<std::ffi::OsString>>())
             .arg("-autoboot_script")
-            .arg(&script)
+            .arg(seen(&script))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -668,7 +684,7 @@ impl Mame {
                     view.first,
                     view.count,
                     view.at,
-                    lua_string(&graphics_file.to_string_lossy()),
+                    lua_string(&self.seen(&graphics_file).to_string_lossy()),
                     if palette.is_empty() { "nil".to_owned() } else { lua_string(&palette) },
                     1u32 << view.layout.planes.len()
                 )
@@ -686,7 +702,7 @@ impl Mame {
                     peek.address,
                     peek.length,
                     peek.at,
-                    lua_string(&peeked.to_string_lossy())
+                    lua_string(&self.seen(&peeked).to_string_lossy())
                 )
             }
             None => "nil".to_owned(),
@@ -707,15 +723,15 @@ impl Mame {
             format!(
                 "INSERT_PIZZA_MODS = {}\nINSERT_PIZZA_MODS_REPORT = {}\nINSERT_PIZZA_EVENTS = {}\nINSERT_PIZZA_LAB = {{ shots = {{ {} }}, start_at = {}, dump = {}, out = {}, stop = {stop}, peek = {peek_lua}, hold = {{ {} }}, ram_at = {{ {} }}, ram = {}, graphics = {graphics_lua}, coin_only = {coin_only} }}\n{MODS_SCRIPT}\n{LAB_SCRIPT}",
                 crate::mods::lua(mods),
-                lua_string(&report.to_string_lossy()),
-                lua_string(&events.to_string_lossy()),
+                lua_string(&self.seen(&report).to_string_lossy()),
+                lua_string(&self.seen(&events).to_string_lossy()),
                 list(&shots),
                 start_at.map_or("nil".to_owned(), |at| at.to_string()),
-                if dump { lua_string(&regions.to_string_lossy()) } else { "nil".to_owned() },
-                lua_string(&listing.to_string_lossy()),
+                if dump { lua_string(&self.seen(&regions).to_string_lossy()) } else { "nil".to_owned() },
+                lua_string(&self.seen(&listing).to_string_lossy()),
                 hold.iter().map(|name| lua_string(name)).collect::<Vec<_>>().join(", "),
                 list(&ram_at),
-                lua_string(&ram.to_string_lossy()),
+                lua_string(&self.seen(&ram).to_string_lossy()),
             ),
         )?;
         let mut child = self
@@ -726,14 +742,14 @@ impl Mame {
             .args(["-seconds_to_run", &((stop + 30.0).ceil() as u64).to_string(), "-snapname", "%i"])
             .args(&backdrop_arguments)
             .arg("-snapshot_directory")
-            .arg(&pictures)
+            .arg(self.seen(&pictures))
             .args(
                 ["-cfg_directory", "-nvram_directory", "-diff_directory", "-state_directory", "-homepath"]
                     .into_iter()
-                    .flat_map(|option| [std::ffi::OsString::from(option), scratch.as_os_str().to_owned()]),
+                    .flat_map(|option| [std::ffi::OsString::from(option), self.seen(&scratch).into_os_string()]),
             )
             .arg("-autoboot_script")
-            .arg(&script)
+            .arg(self.seen(&script))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::from(File::create(work.path().join("errors.txt"))?))
@@ -748,7 +764,17 @@ impl Mame {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        let listing = fs::read_to_string(&listing).unwrap_or_default();
+        // The files the script names are seen from the folder MAME ran in.
+        let listing: String = fs::read_to_string(&listing)
+            .unwrap_or_default()
+            .lines()
+            .map(|line| match line.split('\t').collect::<Vec<_>>()[..] {
+                ["region", tag, size, file] if Path::new(file).is_relative() && !file.is_empty() => {
+                    format!("region\t{tag}\t{size}\t{}\n", self.data.join(file).display())
+                }
+                _ => format!("{line}\n"),
+            })
+            .collect();
         if listing.is_empty() {
             let errors = fs::read_to_string(work.path().join("errors.txt")).unwrap_or_default();
             bail!("MAME could not run {game}: {}", errors.trim().lines().take(8).collect::<Vec<_>>().join(" "));
@@ -774,7 +800,7 @@ impl Mame {
         for line in fs::read_to_string(ram.join("index.txt")).unwrap_or_default().lines() {
             let fields: Vec<&str> = line.split('\t').collect();
             if let [moment, cpu, space, start, file] = fields[..] {
-                if let (Ok(moment), Ok(start), Ok(bytes)) = (moment.parse::<usize>(), start.parse::<u64>(), fs::read(file)) {
+                if let (Ok(moment), Ok(start), Ok(bytes)) = (moment.parse::<usize>(), start.parse::<u64>(), fs::read(self.data.join(file))) {
                     if ram_at.get(moment.wrapping_sub(1)).is_some() {
                         copies.push(RamCopy { cpu: cpu.to_owned(), space: space.to_owned(), start, bytes });
                     }
@@ -1181,22 +1207,23 @@ fn listen_for_voices(
     }
 }
 
-fn play_script(session: &Session<'_>, data: &Path) -> String {
-    let mut script = prelude(session, data);
+/// `seen` gives a path the way MAME is given it (`Mame::seen`).
+fn play_script(session: &Session<'_>, data: &Path, seen: &dyn Fn(&Path) -> PathBuf) -> String {
+    let mut script = prelude(session, data, seen);
     script.push_str(SESSION_SCRIPT);
     if !session.launch.mods.is_empty() {
         script.push_str(&format!(
             "\nINSERT_PIZZA_MODS = {}\nINSERT_PIZZA_MODS_REPORT = {}\nINSERT_PIZZA_EVENTS = {}\n",
             crate::mods::lua(&session.launch.mods),
-            lua_string(&data.join("logs/mods.txt").to_string_lossy()),
-            lua_string(&data.join("logs/events.txt").to_string_lossy())
+            lua_string(&seen(&data.join("logs/mods.txt")).to_string_lossy()),
+            lua_string(&seen(&data.join("logs/events.txt")).to_string_lossy())
         ));
         script.push_str(MODS_SCRIPT);
     }
     script
 }
 
-fn prelude(session: &Session<'_>, data: &Path) -> String {
+fn prelude(session: &Session<'_>, data: &Path, seen: &dyn Fn(&Path) -> PathBuf) -> String {
     let launch = session.launch;
     let labels: Vec<String> = session
         .labels
@@ -1225,7 +1252,7 @@ fn prelude(session: &Session<'_>, data: &Path) -> String {
         launch.freeplay,
         launch.overlay,
         launch.menus,
-        lua_string(&controls.to_string_lossy()),
+        lua_string(&seen(&controls).to_string_lossy()),
         labels.join(", "),
         inputs.join(", "),
         crate::i18n::game_words(session.lang)
@@ -1259,13 +1286,18 @@ fn forget_session_input_defaults(path: &Path) -> Result<()> {
 
 fn find_share(executable: &Path) -> Option<PathBuf> {
     let resolved = if executable.components().count() > 1 {
-        executable.canonicalize().ok()
+        crate::platform::canonical(executable).ok()
     } else {
+        // "mame" on the PATH; Windows adds ".exe" when it starts it.
+        let mut names = vec![executable.to_owned()];
+        if cfg!(windows) && executable.extension().is_none() {
+            names.push(executable.with_extension("exe"));
+        }
         std::env::var_os("PATH").and_then(|paths| {
             std::env::split_paths(&paths)
-                .map(|folder| folder.join(executable))
+                .flat_map(|folder| names.iter().map(move |name| folder.join(name)))
                 .find(|path| path.is_file())
-                .and_then(|path| path.canonicalize().ok())
+                .and_then(|path| crate::platform::canonical(&path).ok())
         })
     };
     let folder = resolved.as_deref().and_then(Path::parent);
@@ -1290,7 +1322,7 @@ fn find_share(executable: &Path) -> Option<PathBuf> {
     candidates
         .into_iter()
         .find(|path| path.join("plugins").is_dir())
-        .and_then(|path| path.canonicalize().ok())
+        .and_then(|path| crate::platform::canonical(&path).ok())
 }
 
 pub fn fingerprint(directory: &Path) -> Result<String> {
@@ -1798,6 +1830,7 @@ romset outrun is good
         let script = play_script(
             &Session { game: &game, launch: &launch, windowed: false, screen: None, labels: &[], lang: crate::i18n::Lang::Fr },
             Path::new(&data),
+            &Path::to_path_buf,
         );
         fs::write(path, script).unwrap();
     }
@@ -1832,6 +1865,7 @@ romset outrun is good
                 lang: crate::i18n::Lang::Fr,
             },
             Path::new("/data"),
+            &Path::to_path_buf,
         );
         assert!(text.contains(r#"title = "Pong \"quoted\" \\","#));
         assert!(text.contains(r#"KEYCODE_Z = "W\"""#));

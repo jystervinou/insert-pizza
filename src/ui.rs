@@ -697,10 +697,18 @@ fn route_sound(ui: &mut Ui, window: &Window, switcher: &mut crate::sound_out::Sw
 
 /// The screen the selector is on, as MAME names it ("screen1"): the game
 /// then opens there too, not on the main display.
+#[cfg(not(windows))]
 fn mame_screen(window: &Window) -> Option<String> {
     let current = window.get_display().ok()?;
     let index = window.subsystem().displays().ok()?.iter().position(|display| *display == current)?;
     Some(format!("screen{index}"))
+}
+
+/// The screen the selector is on, as MAME names it on Windows
+/// ("\\.\DISPLAY2"): the game then opens there too.
+#[cfg(windows)]
+fn mame_screen(window: &Window) -> Option<String> {
+    crate::platform::window_display(window)
 }
 
 fn environment(video: &sdl3::VideoSubsystem, pads: &BTreeMap<u32, Gamepad>, encoder: Option<&str>) -> serde_json::Value {
@@ -2040,12 +2048,7 @@ fn open_game_mods(ui: &mut Ui, app: &App<'_>, game: String, title: String) {
 
 /// Show a file in the system's file manager, selected.
 fn reveal(path: &std::path::Path) {
-    let result = if cfg!(target_os = "macos") {
-        std::process::Command::new("open").arg("-R").arg(path).spawn()
-    } else {
-        std::process::Command::new("xdg-open").arg(path.parent().unwrap_or(path)).spawn()
-    };
-    if let Err(error) = result {
+    if let Err(error) = crate::platform::file_manager(path, true).spawn() {
         eprintln!("reveal {}: {error}", path.display());
     }
 }
@@ -2316,8 +2319,7 @@ fn my_data_input(
                 }
             }
             Some("OPEN THE FOLDER") => {
-                let program = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-                match std::process::Command::new(program).arg(app.data).spawn() {
+                match crate::platform::file_manager(app.data, false).spawn() {
                     Ok(_) => sound.play(Effect::Open),
                     Err(error) => ui.toast(format!("{error:#}").to_uppercase(), false),
                 }

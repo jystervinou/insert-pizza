@@ -12,7 +12,6 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    process::Command,
     time::{Duration, SystemTime},
 };
 
@@ -120,7 +119,7 @@ fn download(root: &Path) -> Result<()> {
     let archive = root.join(format!(".download-{unique}.tar.gz"));
     let staging = root.join(format!(".new-{unique}"));
     let result = (|| -> Result<()> {
-        let status = Command::new("curl")
+        let status = crate::platform::command("curl")
             .args(["-fsSL", "--retry", "2", "--max-time", "120", "-o"])
             .arg(&archive)
             .arg(DEFINITIONS_URL)
@@ -128,7 +127,7 @@ fn download(root: &Path) -> Result<()> {
             .context("Run curl to download the high score definitions")?;
         ensure!(status.success(), "Could not download the high score definitions (offline?)");
         fs::create_dir_all(&staging)?;
-        let status = Command::new("tar")
+        let status = crate::platform::command("tar")
             .arg("-xzf")
             .arg(&archive)
             .arg("-C")

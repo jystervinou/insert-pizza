@@ -4,7 +4,6 @@ use std::{
     fs::{self, File},
     io,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 #[derive(Default)]
@@ -211,7 +210,7 @@ pub fn download_free_games(data: &Path, names: &[&str]) -> Result<DownloadReport
             continue;
         }
         let staged = tempfile::NamedTempFile::new_in(&roms)?;
-        let status = Command::new("curl")
+        let status = crate::platform::command("curl")
             .args(["--fail", "--silent", "--show-error", "--location", "--max-time", "60", "--output"])
             .arg(staged.path())
             .arg(format!("https://www.mamedev.org/roms/{name}/{name}.zip"))
@@ -375,16 +374,11 @@ LAS ROMS Y LAS VERSIONES DE MAME
 
 pub fn open_rom_folder(data: &Path) -> Result<()> {
     let path = data.join("roms");
-    let program = if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    let status = Command::new(program)
-        .arg(&path)
+    let status = crate::platform::file_manager(&path, false)
         .status()
         .with_context(|| format!("ROM folder is {}", path.display()))?;
-    ensure!(status.success(), "ROM folder is {}", path.display());
+    // Explorer answers 1 even when it opened the folder.
+    ensure!(status.success() || cfg!(windows), "ROM folder is {}", path.display());
     Ok(())
 }
 

@@ -4,7 +4,7 @@
 //! to suggest settings.
 
 use serde_json::{Value, json};
-use std::{fs, process::Command};
+use std::fs;
 
 pub struct Usb {
     pub vendor: u16,
@@ -26,7 +26,7 @@ const ENCODER_NAMES: &[&str] = &[
 pub fn usb_devices() -> Vec<Usb> {
     #[cfg(target_os = "macos")]
     {
-        let Ok(output) = Command::new("ioreg").args(["-p", "IOUSB", "-l", "-w0"]).output() else {
+        let Ok(output) = crate::platform::command("ioreg").args(["-p", "IOUSB", "-l", "-w0"]).output() else {
             return Vec::new();
         };
         let text = String::from_utf8_lossy(&output.stdout);
@@ -57,7 +57,11 @@ pub fn usb_devices() -> Vec<Usb> {
         devices.retain(|device| device.vendor != 0);
         devices
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        windows::usb_devices()
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let Ok(entries) = fs::read_dir("/sys/bus/usb/devices") else {
             return Vec::new();
@@ -91,12 +95,12 @@ pub fn arcade_encoder(devices: &[Usb]) -> Option<String> {
 }
 
 /// A computer that is only an arcade: a Raspberry Pi, or Linux started
-/// straight into the selector with no desktop around it. Macs and Linux
-/// desktops (Omarchy, GNOME, KDE...) are computers first: laptop keys and a
-/// window until the owner says otherwise. Omarchy runs on a Raspberry Pi 4
-/// too, and there it is a computer like any other.
+/// straight into the selector with no desktop around it. Macs, Windows PCs
+/// and Linux desktops (Omarchy, GNOME, KDE...) are computers first: laptop
+/// keys and a window until the owner says otherwise. Omarchy runs on a
+/// Raspberry Pi 4 too, and there it is a computer like any other.
 pub fn cabinet() -> bool {
-    if cfg!(target_os = "macos") {
+    if cfg!(any(target_os = "macos", windows)) {
         return false;
     }
     let raspberry = read("/proc/device-tree/model")
@@ -135,7 +139,17 @@ pub fn saving_power() -> bool {
         });
         return battery || low_power;
     }
-    // Linux: a battery present while no mains supply is online.
+    #[cfg(windows)]
+    {
+        windows::saving_power()
+    }
+    #[cfg(not(windows))]
+    linux_saving_power()
+}
+
+/// Linux: a battery present while no mains supply is online.
+#[cfg(not(windows))]
+fn linux_saving_power() -> bool {
     let Ok(supplies) = fs::read_dir("/sys/class/power_supply") else { return false };
     let (mut battery, mut mains) = (false, false);
     for supply in supplies.flatten() {
@@ -158,7 +172,7 @@ fn read(path: &str) -> Option<String> {
 }
 
 fn command(program: &str, args: &[&str]) -> Option<String> {
-    let output = Command::new(program).args(args).output().ok()?;
+    let output = crate::platform::command(program).args(args).output().ok()?;
     output
         .status
         .success()
@@ -180,7 +194,11 @@ pub fn computer() -> Value {
                 .map(|bytes| bytes / (1 << 30)),
         })
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        windows::computer()
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let memory_gb = read("/proc/meminfo").and_then(|text| {
             text.lines()
@@ -215,6 +233,132 @@ pub fn usb_report(devices: &[Usb]) -> Value {
             })
             .collect(),
     )
+}
+
+/// Windows: USB devices through SetupAPI, power and memory from the system.
+#[cfg(windows)]
+mod windows {
+    use super::{Usb, command};
+    use serde_json::{Value, json};
+    use std::mem::{size_of, size_of_val};
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::{
+        Devices::{
+            DeviceAndDriverInstallation::{
+                DIGCF_ALLCLASSES, DIGCF_PRESENT, SP_DEVINFO_DATA, SPDRP_DEVICEDESC, SPDRP_HARDWAREID, SetupDiDestroyDeviceInfoList,
+                SetupDiEnumDeviceInfo, SetupDiGetClassDevsW, SetupDiGetDevicePropertyW, SetupDiGetDeviceRegistryPropertyW,
+            },
+            Properties::{DEVPKEY_Device_BusReportedDeviceDesc, DEVPROP_TYPE_STRING},
+        },
+        System::{
+            Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
+            SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
+        },
+    };
+
+    /// The USB devices plugged in: vendor and product from the hardware id
+    /// ("USB\VID_AA55&PID_0101..."), the name the device gives itself.
+    pub fn usb_devices() -> Vec<Usb> {
+        let enumerator: Vec<u16> = "USB\0".encode_utf16().collect();
+        let mut devices = Vec::new();
+        // SAFETY: the device list is destroyed before returning, and every
+        // buffer is passed with its size in bytes.
+        unsafe {
+            let set = SetupDiGetClassDevsW(null(), enumerator.as_ptr(), null_mut(), DIGCF_PRESENT | DIGCF_ALLCLASSES);
+            if set == -1 {
+                return devices;
+            }
+            let mut buffer = [0u16; 512];
+            let size = size_of_val(&buffer) as u32;
+            for index in 0.. {
+                let mut device = SP_DEVINFO_DATA { cbSize: size_of::<SP_DEVINFO_DATA>() as u32, ..Default::default() };
+                if SetupDiEnumDeviceInfo(set, index, &mut device) == 0 {
+                    break;
+                }
+                let mut property = |id| {
+                    buffer[0] = 0;
+                    let read = SetupDiGetDeviceRegistryPropertyW(set, &device, id, null_mut(), buffer.as_mut_ptr().cast(), size, null_mut());
+                    (read != 0).then(|| text(&buffer))
+                };
+                let ids = property(SPDRP_HARDWAREID).unwrap_or_default();
+                let (Some(vendor), Some(product)) = (hex_after(&ids, "VID_"), hex_after(&ids, "PID_")) else {
+                    continue;
+                };
+                let description = property(SPDRP_DEVICEDESC).unwrap_or_default();
+                let mut kind = 0;
+                buffer[0] = 0;
+                let reported = SetupDiGetDevicePropertyW(
+                    set,
+                    &device,
+                    &DEVPKEY_Device_BusReportedDeviceDesc,
+                    &mut kind,
+                    buffer.as_mut_ptr().cast(),
+                    size,
+                    null_mut(),
+                    0,
+                ) != 0
+                    && kind == DEVPROP_TYPE_STRING;
+                // The name in the device itself ("X-Arcade"), not Windows'
+                // generic one ("USB Input Device").
+                let name = if reported { text(&buffer) } else { description };
+                devices.push(Usb { vendor, product, name });
+            }
+            SetupDiDestroyDeviceInfoList(set);
+        }
+        devices
+    }
+
+    /// The first string in `units`.
+    fn text(units: &[u16]) -> String {
+        let end = units.iter().position(|&unit| unit == 0).unwrap_or(units.len());
+        String::from_utf16_lossy(&units[..end]).trim().to_owned()
+    }
+
+    /// The four hex digits after `key` in a hardware id.
+    fn hex_after(ids: &str, key: &str) -> Option<u16> {
+        let at = ids.to_ascii_uppercase().find(key)? + key.len();
+        u16::from_str_radix(ids.get(at..at + 4)?, 16).ok()
+    }
+
+    /// On its battery, or with the battery saver on.
+    pub fn saving_power() -> bool {
+        // SAFETY: Windows fills the struct it is given.
+        let mut status: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
+        let known = unsafe { GetSystemPowerStatus(&mut status) } != 0;
+        known && (status.ACLineStatus == 0 || status.SystemStatusFlag == 1)
+    }
+
+    pub fn computer() -> Value {
+        // SAFETY: Windows fills the struct it is given, of the size announced.
+        let mut memory: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+        memory.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+        let memory_gb = (unsafe { GlobalMemoryStatusEx(&mut memory) } != 0).then_some(memory.ullTotalPhys / (1 << 30));
+        // "    ProcessorNameString    REG_SZ    Intel(R) Core(TM) i5..."
+        let registry = |key: &str, value: &str| {
+            command("reg", &["query", key, "/v", value]).and_then(|text| {
+                text.lines().find_map(|line| {
+                    let rest = line.trim().strip_prefix(value)?.trim_start().strip_prefix("REG_SZ")?;
+                    Some(rest.trim().to_owned())
+                })
+            })
+        };
+        json!({
+            "os": command("cmd", &["/c", "ver"]),
+            "model": registry(r"HKLM\HARDWARE\DESCRIPTION\System\BIOS", "SystemProductName"),
+            "cpu": registry(r"HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString"),
+            "memory_gb": memory_gb,
+        })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn reads_hardware_ids() {
+            assert_eq!(super::hex_after("USB\\VID_AA55&PID_0101&REV_0001", "VID_"), Some(0xaa55));
+            assert_eq!(super::hex_after("USB\\VID_AA55&PID_0101&REV_0001", "PID_"), Some(0x0101));
+            assert_eq!(super::hex_after("USB\\ROOT_HUB30", "VID_"), None);
+        }
+    }
 }
 
 #[cfg(test)]

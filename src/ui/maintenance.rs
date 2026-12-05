@@ -54,10 +54,7 @@ impl Maintenance {
         if self.pending.is_some() {
             return Ok(());
         }
-        let destination = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .map(|home| home.join("Documents"))
-            .filter(|folder| folder.is_dir())
+        let destination = crate::platform::folder(crate::platform::Folder::Documents)
             .unwrap_or_else(|| data.to_owned())
             .join(format!("My Insert Pizza setup.{}", setup::EXTENSION));
         let data = data.to_owned();

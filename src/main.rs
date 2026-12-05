@@ -1,4 +1,6 @@
 #![recursion_limit = "512"]
+// A windowed program on Windows: no console window behind the selector.
+#![cfg_attr(windows, windows_subsystem = "windows")]
 mod data_files;
 mod guard;
 mod media;
@@ -8,6 +10,7 @@ mod i18n;
 mod library;
 mod mame;
 mod mcp;
+mod platform;
 mod remote;
 mod scores;
 mod settings;
@@ -45,6 +48,7 @@ struct Options {
 }
 
 fn main() {
+    platform::attach_console();
     if let Err(error) = run() {
         eprintln!("Insert Pizza: {error:#}");
         std::process::exit(1);
@@ -109,7 +113,8 @@ fn options() -> Result<Option<Options>> {
 
 /// `data/` next to the project when run from a checkout (cargo run, or the
 /// app bundle built in it); otherwise "Insert Pizza" in Application Support
-/// on a Mac and ~/.local/share/insert-pizza (XDG) on Linux.
+/// on a Mac and in %APPDATA% on Windows, ~/.local/share/insert-pizza (XDG)
+/// on Linux.
 fn default_data_dir() -> PathBuf {
     if let Ok(exe) = env::current_exe() {
         if let Some(project) = exe.ancestors().skip(1).find(|path| path.join("Cargo.toml").is_file()) {
@@ -118,6 +123,9 @@ fn default_data_dir() -> PathBuf {
     }
     let (parent, name) = if cfg!(target_os = "macos") {
         let parent = env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Application Support"));
+        (parent, "Insert Pizza")
+    } else if cfg!(windows) {
+        let parent = env::var_os("APPDATA").filter(|path| Path::new(path).is_absolute()).map(PathBuf::from);
         (parent, "Insert Pizza")
     } else {
         let parent = env::var_os("XDG_DATA_HOME")
@@ -146,12 +154,16 @@ fn default_mame() -> PathBuf {
 
 /// The `mame` beside `program`, when it is MAME itself and not a script
 /// ("#!"): installed in /usr/bin on Arch, the program would otherwise find
-/// the first-run script there.
+/// the first-run script there. On Windows, mame.exe in a `mame` folder
+/// beside it (the packaged app) or right beside it.
 fn mame_next_to(program: &Path) -> Option<PathBuf> {
-    let mame = program.parent()?.join("mame");
-    let mut start = [0u8; 2];
-    fs::File::open(&mame).ok()?.read_exact(&mut start).ok()?;
-    (mame.is_file() && &start != b"#!").then_some(mame)
+    let folder = program.parent()?;
+    let names: &[&str] = if cfg!(windows) { &["mame/mame.exe", "mame.exe"] } else { &["mame"] };
+    names.iter().map(|name| folder.join(name)).find(|mame| {
+        let mut start = [0u8; 2];
+        let read = fs::File::open(mame).and_then(|mut file| file.read_exact(&mut start));
+        read.is_ok() && mame.is_file() && &start != b"#!"
+    })
 }
 
 fn run() -> Result<()> {
@@ -165,7 +177,7 @@ fn run() -> Result<()> {
         bail!("--audit requires a real ROM library");
     }
     fs::create_dir_all(&options.data)?;
-    let data = options.data.canonicalize()?;
+    let data = platform::canonical(&options.data)?;
     let mame = if options.demo {
         None
     } else {
@@ -319,7 +331,7 @@ mod tests {
     fn a_mame_script_next_to_the_program_is_skipped() -> Result<()> {
         let folder = tempfile::tempdir()?;
         let program = folder.path().join("insert-pizza");
-        let mame = folder.path().join("mame");
+        let mame = folder.path().join(if cfg!(windows) { "mame.exe" } else { "mame" });
         assert_eq!(mame_next_to(&program), None);
         // Arch's /usr/bin/mame, which writes ~/.mame on first run.
         fs::write(&mame, "#!/bin/sh\nexec /usr/lib/mame/mame \"$@\"\n")?;

@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail, ensure};
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
 };
 
 /// The largest picture accepted.
@@ -82,9 +82,9 @@ pub fn import_picture(data: &Path, source: &Path) -> Result<String> {
             // HEIC (iPhone photos) and others: the system converts them.
             let target = folder.join(format!("{name}.jpg"));
             let converted = if cfg!(target_os = "macos") {
-                Command::new("sips").args(["-s", "format", "jpeg"]).arg(source).arg("--out").arg(&target).output()
+                crate::platform::command("sips").args(["-s", "format", "jpeg"]).arg(source).arg("--out").arg(&target).output()
             } else {
-                Command::new("magick").arg(source).arg(&target).output()
+                crate::platform::command("magick").arg(source).arg(&target).output()
             };
             ensure!(
                 converted.is_ok_and(|output| output.status.success()) && target.is_file(),
@@ -332,8 +332,8 @@ fn render_text(text: &str) -> Result<image::RgbaImage> {
     Ok(out)
 }
 
-/// A voice line spoken by this computer (macOS speech, or espeak-ng on
-/// Linux), as a WAV file. "arcade" (the default) sounds like the sampled
+/// A voice line spoken by this computer (macOS speech, Windows speech, or
+/// espeak-ng on Linux), as a WAV file. "arcade" (the default) sounds like the sampled
 /// voices of 80s cabinets; "clear" is a natural voice; any other name is
 /// a voice of the system. `french` picks French voices.
 pub fn speak(text: &str, voice: &str, french: bool) -> Result<Vec<u8>> {
@@ -349,7 +349,7 @@ pub fn speak(text: &str, voice: &str, french: bool) -> Result<Vec<u8>> {
             ("" | "arcade" | "clear", true) => "Thomas",
             (other, _) => other,
         };
-        let mut output = Command::new("say")
+        let mut output = crate::platform::command("say")
             .args(["-v", system_voice, "-o"])
             .arg(file.path())
             .args(["--data-format=LEI16@22050", "--", text])
@@ -358,20 +358,22 @@ pub fn speak(text: &str, voice: &str, french: bool) -> Result<Vec<u8>> {
             .context("The speech synthesis of this Mac did not answer")?;
         if !output.status.success() && french {
             // Not every Mac has Thomas: any French voice.
-            output = Command::new("say")
+            output = crate::platform::command("say")
                 .args(["-v", "Eddy (Français (France))", "-o"])
                 .arg(file.path())
                 .args(["--data-format=LEI16@22050", "--", text])
                 .output()?;
         }
         ensure!(output.status.success(), "No voice named {system_voice:?} on this Mac");
+    } else if cfg!(windows) {
+        speak_on_windows(text, voice, arcade, french, file.path())?;
     } else {
         let language = if french { "fr" } else { "en" };
         let mut done = false;
         // The text goes in on stdin, never as an argument: a line starting
         // with '-' must be spoken, not read as an option.
         for program in ["espeak-ng", "espeak"] {
-            let started = Command::new(program)
+            let started = crate::platform::command(program)
                 .args(["-v", language, "--stdin", "-w"])
                 .arg(file.path())
                 .stdin(Stdio::piped())
@@ -393,6 +395,47 @@ pub fn speak(text: &str, voice: &str, french: bool) -> Result<Vec<u8>> {
     let (rate, samples) = if arcade { crunch(rate, &samples) } else { (rate, samples) };
     ensure!(samples.len() as u32 <= rate * 8, "say: the line is too long to speak in 8 seconds");
     Ok(write_wav(rate, &samples))
+}
+
+/// Windows' own speech synthesis, through PowerShell. The text, the voice
+/// and the file go in as environment variables, never in the script: any
+/// text is spoken as it is. "arcade" asks for a man's voice, like the
+/// cabinets of the 80s.
+fn speak_on_windows(text: &str, voice: &str, arcade: bool, french: bool, wav: &Path) -> Result<()> {
+    const SCRIPT: &str = "$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Speech
+$speech = New-Object System.Speech.Synthesis.SpeechSynthesizer
+if ($env:INSERT_PIZZA_VOICE) {
+    $speech.SelectVoice($env:INSERT_PIZZA_VOICE)
+} else {
+    $culture = [System.Globalization.CultureInfo]::GetCultureInfo($env:INSERT_PIZZA_CULTURE)
+    $speech.SelectVoiceByHints($env:INSERT_PIZZA_GENDER, 'Adult', 0, $culture)
+}
+$format = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(22050, 'Sixteen', 'Mono')
+$speech.SetOutputToWaveFile($env:INSERT_PIZZA_WAV, $format)
+$speech.Speak($env:INSERT_PIZZA_SAY)
+$speech.Dispose()
+";
+    // -EncodedCommand: the script as UTF-16 in base64, read as it is.
+    let script: Vec<u8> = SCRIPT.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let named = !matches!(voice, "" | "arcade" | "clear");
+    let output = crate::platform::command("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand"])
+        .arg(crate::mods::to_base64(&script))
+        .env("INSERT_PIZZA_SAY", text)
+        .env("INSERT_PIZZA_WAV", wav)
+        .env("INSERT_PIZZA_VOICE", if named { voice } else { "" })
+        .env("INSERT_PIZZA_CULTURE", if french { "fr-FR" } else { "en-US" })
+        .env("INSERT_PIZZA_GENDER", if arcade { "Male" } else { "NotSet" })
+        .stdin(Stdio::null())
+        .output()
+        .context("The speech synthesis of this PC did not answer")?;
+    ensure!(
+        output.status.success(),
+        "{}",
+        if named { format!("No voice named {voice:?} on this PC") } else { "The speech synthesis of this PC did not answer".to_owned() }
+    );
+    Ok(())
 }
 
 /// 80s sampled speech: 11 kHz, 6 bits.
@@ -464,16 +507,25 @@ pub fn wav_seconds(wav: &[u8]) -> f64 {
 /// game's attenuation in dB (0 = full).
 pub fn play_sound(path: &Path, volume: i64) {
     let gain = 10f64.powf(volume.clamp(-60, 0) as f64 / 20.0);
-    let players: Vec<Command> = if cfg!(target_os = "macos") {
-        let mut afplay = Command::new("afplay");
+    #[cfg(windows)]
+    play_on_windows(path, gain);
+    #[cfg(not(windows))]
+    play_with_player(path, gain);
+}
+
+/// A player program of the system plays the sound.
+#[cfg(not(windows))]
+fn play_with_player(path: &Path, gain: f64) {
+    let players: Vec<std::process::Command> = if cfg!(target_os = "macos") {
+        let mut afplay = crate::platform::command("afplay");
         afplay.arg("-v").arg(format!("{gain:.3}")).arg(path);
         vec![afplay]
     } else {
-        let mut pw = Command::new("pw-play");
+        let mut pw = crate::platform::command("pw-play");
         pw.arg("--volume").arg(format!("{gain:.3}")).arg(path);
-        let mut pa = Command::new("paplay");
+        let mut pa = crate::platform::command("paplay");
         pa.arg(path);
-        let mut alsa = Command::new("aplay");
+        let mut alsa = crate::platform::command("aplay");
         alsa.arg("-q").arg(path);
         vec![pw, pa, alsa]
     };
@@ -487,6 +539,23 @@ pub fn play_sound(path: &Path, volume: i64) {
             return;
         }
     }
+}
+
+/// Windows plays a WAV from memory itself, without a player program: the
+/// sound is made quieter first, then played to its end in a thread of its own.
+#[cfg(windows)]
+fn play_on_windows(path: &Path, gain: f64) {
+    let Ok((rate, samples)) = fs::read(path).map_err(anyhow::Error::from).and_then(|bytes| read_wav(&bytes)) else {
+        return;
+    };
+    let quieter: Vec<i16> = samples.iter().map(|&sample| (f64::from(sample) * gain) as i16).collect();
+    let wav = write_wav(rate, &quieter);
+    std::thread::spawn(move || {
+        use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_MEMORY, SND_NODEFAULT, SND_SYNC};
+        // SAFETY: the sound stays in memory until PlaySoundW returns, once
+        // it has played.
+        unsafe { PlaySoundW(wav.as_ptr().cast(), std::ptr::null_mut(), SND_MEMORY | SND_NODEFAULT | SND_SYNC) };
+    });
 }
 
 #[cfg(test)]

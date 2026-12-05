@@ -80,11 +80,18 @@ pub fn new_code() -> String {
     let mut bytes = [0u8; CODE_LENGTH];
     let random = fs::File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut bytes));
     if random.is_err() {
-        // No /dev/urandom: mix the clock, good enough for a home network.
-        let mut seed = std::time::SystemTime::now()
+        // No /dev/urandom (Windows): the clock, mixed by a hasher whose keys
+        // the standard library draws from the system's random source.
+        let clock = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0x9e37_79b9_7f4a_7c15, |time| time.as_nanos() as u64)
             ^ u64::from(std::process::id()) << 32;
+        let mut seed = {
+            use std::hash::{BuildHasher, Hasher};
+            let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+            hasher.write_u64(clock);
+            hasher.finish() | 1
+        };
         for byte in &mut bytes {
             seed ^= seed << 13;
             seed ^= seed >> 7;

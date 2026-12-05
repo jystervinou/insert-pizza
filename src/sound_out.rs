@@ -190,7 +190,7 @@ mod system {
     use std::process::Command;
 
     fn pactl(args: &[&str]) -> Option<String> {
-        let output = Command::new("pactl").args(args).output().ok()?;
+        let output = crate::platform::command("pactl").args(args).output().ok()?;
         output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
     }
 

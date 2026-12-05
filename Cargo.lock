@@ -212,6 +212,7 @@ dependencies = [
  "sdl3",
  "serde_json",
  "tempfile",
+ "windows-sys",
 ]
 
 [[package]]
