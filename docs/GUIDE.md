@@ -1,6 +1,6 @@
 # Insert Pizza guide
 
-Insert Pizza is a native Rust and SDL3 menu for standalone MAME (0.289 on the Mac, 0.254 or newer on Linux). It opens directly into the verified game library, starts MAME in its own process, and returns to the selected game after exit.
+Insert Pizza is a native Rust and SDL3 menu for standalone MAME (0.289 on the Mac and Windows, 0.254 or newer on Linux). It opens directly into the verified game library, starts MAME in its own process, and returns to the selected game after exit.
 
 ## Build and run
 
@@ -14,8 +14,9 @@ cargo run --locked -- --windowed
 ```
 
 - `sh scripts/macos-app.sh` builds `target/Insert Pizza.app`, linked against the installed SDL3 and using the installed MAME. `sh scripts/package-macos.sh` makes the self-contained `target/Insert-Pizza-macOS.zip`: it downloads MAME 0.289 for macOS from [sdlmame.lngn.net](https://sdlmame.lngn.net) and SDL's own SDL3.framework (both checked against pinned SHA-256 sums), puts them in the app with their licence files, and makes it run on Apple Silicon with macOS 12 or later.
+- `sh scripts/package-windows.sh`, on a Mac with the `x86_64-pc-windows-gnu` Rust target and mingw-w64 (`brew install mingw-w64`), makes `target/Insert-Pizza-Windows.zip`: an `Insert Pizza` folder with `Insert Pizza.exe`, SDL3.dll, the official MAME 0.289 Windows build from mamedev.org in `mame/`, and the licence files. MAME and SDL's mingw build are checked against pinned SHA-256 sums. It runs on 64-bit Windows 10 or later.
 - `--data-dir DIR` and `--mame PATH` choose another library or MAME build. `--demo --windowed` previews a sample library. `--audit` reports every set, including the excluded ones.
-- From a checkout, games and settings live in `data/`. Elsewhere they live in `~/Library/Application Support/Insert Pizza` (macOS) or `~/.local/share/insert-pizza` (Linux, or `$XDG_DATA_HOME/insert-pizza`).
+- From a checkout, games and settings live in `data/`. Elsewhere they live in `~/Library/Application Support/Insert Pizza` (macOS), `%APPDATA%\Insert Pizza` (Windows) or `~/.local/share/insert-pizza` (Linux, or `$XDG_DATA_HOME/insert-pizza`).
 
 The tests cover ROM discovery and import, MAME XML parsing, the saved menu state, verified listings with a fixture emulator, setup files, mods and their sharing, and the data folder upgrade. The Apple Silicon smoke test uses MAME's built-in Pong and Breakout drivers.
 
@@ -75,7 +76,7 @@ A mod can put a picture behind the game (`backdrop`): a photo is cut to the game
 
 Photos dropped on the window (JPEG, PNG or HEIC) are kept in `pictures/` (`add_picture` also takes a file or a URL, `list_pictures` shows them). A mod can use one as a backdrop, or as a `sticker` over the game, pixelated, with a caption in the pixel font, shown for a few seconds when a trigger fires.
 
-Voice lines (`say`) are spoken by the computer itself, offline (macOS `say`, `espeak-ng` on Linux), crunched to 11 kHz and 6 bits like 80s sampled voices, and stored in the mod. During play `mods.lua` writes `say <id>` lines to `logs/events.txt` and Insert Pizza plays the sound next to the game.
+Voice lines (`say`) are spoken by the computer itself, offline (macOS `say`, Windows speech, `espeak-ng` on Linux), crunched to 11 kHz and 6 bits like 80s sampled voices, and stored in the mod. During play `mods.lua` writes `say <id>` lines to `logs/events.txt` and Insert Pizza plays the sound next to the game.
 
 Triggers (`when`): once at a moment, or a number the game keeps in memory (bytes, binary or BCD, either byte order) that becomes a value, goes up, passes a multiple or changes. They wait for a coin or START, so the demo and the power-on tests do not set them off. `find_game_numbers` finds those numbers: it starts a game headless, presses buttons, copies the work RAM at a few moments and lists the numbers that went up.
 
