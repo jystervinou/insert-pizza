@@ -38,7 +38,7 @@ Peppi, our pizza slice, keeps you company. 🍕
 
 | | |
 | --- | --- |
-| **Mac** (Apple Silicon) | ✅ |
+| **Mac** (Apple Silicon) | ✅ Download the app, macOS 12 or later |
 | **Omarchy 4.6, Arch** | ✅ One-line install |
 | **Debian, Ubuntu, Fedora** | 🧪 Install script, for versions that ship SDL3 (Debian 13, Ubuntu 25.04, Fedora 42 and newer) |
 | **Raspberry Pi** | 🧪 Coming: testing on a real Pi first |
@@ -56,6 +56,11 @@ It installs MAME, SDL3 and Rust with your package manager (it asks for your pass
 
 ### Mac
 
+[**Download Insert Pizza for Mac**](https://github.com/jystervinou/insert-pizza/releases/latest/download/Insert-Pizza-macOS.zip) (Apple Silicon, macOS 12 or later). Open the zip, drag **Insert Pizza** into your Applications folder and open it. MAME comes inside the app: there is nothing else to install. To update, download it again and replace the app: your games and settings stay.
+
+<details>
+<summary>Build it yourself</summary>
+
 With [Homebrew](https://brew.sh):
 
 ```sh
@@ -66,9 +71,12 @@ sh scripts/macos-app.sh
 open "target/Insert Pizza.app"
 ```
 
+This app uses Homebrew's MAME. `sh scripts/package-macos.sh` makes the downloadable one, with MAME inside.
+</details>
+
 ## Your games
 
-Insert Pizza comes without commercial games. Drop the ROM files you own (MAME sets, ZIP or 7z) on its window, or use **Options › Add game files**. It checks each one and only shows the games that work.
+Insert Pizza comes without commercial games. Drop the ROM files you own (MAME sets, ZIP or 7z) on its window, or use **Options › Add game files**. It checks each one with its MAME: a game that doesn't work stays in the list, greyed, and says why (a file missing, files made for another MAME version, a BIOS to add). A file for a game you already have asks before replacing it, and the old one is kept.
 
 ## Controls
 
@@ -122,7 +130,7 @@ A mod someone shared with you: changes, pixel pictures and short sounds, nothing
 Yes, even mid-game. Insert Pizza writes its files safely and repairs a half-written save at the next start.
 
 **Where are my settings?**
-`~/Library/Application Support/Insert Pizza` on a Mac, `~/.local/share/insert-pizza` on Linux. **Options › Save my setup** puts everything (settings, favorites, scores, saves, controls) in one file.
+`~/Library/Application Support/Insert Pizza` on a Mac, `~/.local/share/insert-pizza` on Linux. **Options › My data** shows what is in it and what to keep, and saves everything (settings, favorites, scores, saves, controls) in one file. A READ ME in that folder explains each part.
 
 **How do I uninstall it?**
 On a Mac, delete the app. On Linux, run `sh ~/.cache/insert-pizza/src/scripts/linux-install.sh --uninstall`. Both keep your games and settings, in the folders above.
@@ -133,4 +141,4 @@ Build, tests, the MCP tools, how mods work: [docs/GUIDE.md](docs/GUIDE.md).
 
 ## License
 
-Insert Pizza is free software, under the [GPL-3.0-or-later](LICENSE). It uses [MAME](https://www.mamedev.org) (GPL-2.0-or-later), which the Mac app can include: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). The fonts are under the SIL Open Font License. Game names belong to their owners. Insert Pizza is not affiliated with the MAME team.
+Insert Pizza is free software, under the [GPL-3.0-or-later](LICENSE). It uses [MAME](https://www.mamedev.org) (GPL-2.0-or-later), which the Mac app includes: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). The fonts are under the SIL Open Font License. Game names belong to their owners. Insert Pizza is not affiliated with the MAME team.

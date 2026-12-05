@@ -13,7 +13,7 @@ cargo run --locked -- --audit
 cargo run --locked -- --windowed
 ```
 
-- `sh scripts/macos-app.sh` builds `target/Insert Pizza.app`, linked against the installed SDL3 and using the installed MAME. `sh scripts/package-macos.sh` makes a self-contained `target/Insert-Pizza-macOS.zip` with MAME inside, and its licence files.
+- `sh scripts/macos-app.sh` builds `target/Insert Pizza.app`, linked against the installed SDL3 and using the installed MAME. `sh scripts/package-macos.sh` makes the self-contained `target/Insert-Pizza-macOS.zip`: it downloads MAME 0.289 for macOS from [sdlmame.lngn.net](https://sdlmame.lngn.net) and SDL's own SDL3.framework (both checked against pinned SHA-256 sums), puts them in the app with their licence files, and makes it run on Apple Silicon with macOS 12 or later.
 - `--data-dir DIR` and `--mame PATH` choose another library or MAME build. `--demo --windowed` previews a sample library. `--audit` reports every set, including the excluded ones.
 - From a checkout, games and settings live in `data/`. Elsewhere they live in `~/Library/Application Support/Insert Pizza` (macOS) or `~/.local/share/insert-pizza` (Linux, or `$XDG_DATA_HOME/insert-pizza`).
 
@@ -21,11 +21,11 @@ The tests cover ROM discovery and import, MAME XML parsing, the saved menu state
 
 ## The library
 
-Drop ZIP or 7z ROM archives on the window, or use **Options › Add game files** (F2): Insert Pizza copies them into `roms/` and checks them. F3 opens that folder for unpacked sets and CHDs; F5 rescans after adding files by hand. F6, or **Options › Get free games**, downloads the sets that the MAME team distributes for free non-commercial use (Gridlee, Robby Roto, Alien Arena, Targ, Side Trak, Spectar, Teeter Torture, Super Tank, Circus, Fax).
+Drop ZIP or 7z ROM archives on the window, or use **Options › Add game files** (F2): Insert Pizza copies them into `roms/` and checks them. A file for a game already in `roms/` asks first; the replaced file goes to `backups/replaced-roms/` ("don't ask again" lasts until Insert Pizza closes). F3 opens that folder for unpacked sets and CHDs; F5 rescans after adding files by hand. F6, or **Options › Get free games**, downloads the sets that the MAME team distributes for free non-commercial use (Gridlee, Robby Roto, Alien Arena, Targ, Side Trak, Spectar, Teeter Torture, Super Tank, Circus, Fax).
 
-The menu shows the games that pass the MAME build's ROM audit. It reuses the saved audit while the library and the build match, and checks changed libraries in the background. Pictures go in `artwork/`, named after each game's MAME short name (PNG or JPEG); **Auto pictures** fetches them.
+Every set of the library is listed, checked with the MAME build's ROM audit. A set that fails stays in the list, greyed with a TO FIX tag and the reason: files missing, files made for another MAME version, a BIOS or parent set to add, a name this MAME doesn't know (MAME matches ROM files by checksum: a file doesn't say which version it was made for). BIOS and device sets are left out. The saved audit is reused while the library and the build match; changed libraries are checked in the background, and after a new MAME version the menu says whether every game still works. Pictures go in `artwork/`, named after each game's MAME short name (PNG or JPEG); **Auto pictures** fetches them.
 
-**Options › Save my setup** writes one `.insertpizza` file with the settings database, MAME's controls and configuration, favorites, high scores and saves. **Load a setup** saves the current setup first, so it can always be brought back.
+**Options › My data** shows where the data folder is, the games and their size, and when the setup was last copied; it also writes a READ ME into that folder that says what to keep. **Save my setup** there writes one `.insertpizza` file with the settings database, MAME's controls and configuration, favorites, high scores and saves. **Load a setup** saves the current setup first, so it can always be brought back.
 
 ## Controls and the TV
 
