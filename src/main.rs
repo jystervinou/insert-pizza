@@ -27,10 +27,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// INSERT_PIZZA_<name> from the environment, or LASTCOIN_<name>, the name it
-/// had before the program was called Insert Pizza.
+/// INSERT_PIZZA_<name> from the environment.
 pub fn env_var(name: &str) -> Option<OsString> {
-    env::var_os(format!("INSERT_PIZZA_{name}")).or_else(|| env::var_os(format!("LASTCOIN_{name}")))
+    env::var_os(format!("INSERT_PIZZA_{name}"))
 }
 
 struct Options {
@@ -117,44 +116,17 @@ fn default_data_dir() -> PathBuf {
             return project.join("data");
         }
     }
-    let (parent, name, old_name) = if cfg!(target_os = "macos") {
+    let (parent, name) = if cfg!(target_os = "macos") {
         let parent = env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Application Support"));
-        (parent, "Insert Pizza", "Lastcoin")
+        (parent, "Insert Pizza")
     } else {
         let parent = env::var_os("XDG_DATA_HOME")
             .filter(|path| Path::new(path).is_absolute())
             .map(PathBuf::from)
             .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")));
-        (parent, "insert-pizza", "lastcoin")
+        (parent, "insert-pizza")
     };
-    match parent {
-        Some(parent) => adopt_old_folder(parent.join(name), parent.join(old_name)),
-        None => PathBuf::from("data"),
-    }
-}
-
-/// The data folder of an install from before the new name gets the new
-/// name: renamed in one step, beside itself (so on the same disk), never
-/// copied, merged or written over. When that cannot be done safely, the
-/// old folder stays in use as it is.
-fn adopt_old_folder(new: PathBuf, old: PathBuf) -> PathBuf {
-    if new.is_dir() || !old.is_dir() {
-        return new;
-    }
-    // Something else already has the new name, or an older version is
-    // running: its open database keeps its -wal and -shm files beside it.
-    let open = ["-wal", "-shm"]
-        .iter()
-        .any(|suffix| old.join(format!("{}{suffix}", setup::DATABASE)).exists());
-    if fs::symlink_metadata(&new).is_ok() || open {
-        return old;
-    }
-    match fs::rename(&old, &new) {
-        Ok(()) => new,
-        // Another copy of the program, started at the same time, moved it.
-        Err(_) if new.is_dir() && !old.exists() => new,
-        Err(_) => old,
-    }
+    parent.map_or_else(|| PathBuf::from("data"), |parent| parent.join(name))
 }
 
 fn default_mame() -> PathBuf {
@@ -342,44 +314,6 @@ fn run() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn an_old_data_folder_is_renamed_once_and_never_merged() -> Result<()> {
-        let home = tempfile::tempdir()?;
-        let (new, old) = (home.path().join("Insert Pizza"), home.path().join("Lastcoin"));
-        // A first install: the new name, nothing made yet.
-        assert_eq!(adopt_old_folder(new.clone(), old.clone()), new);
-        assert!(!new.exists());
-
-        // An older version is running: its folder stays where it is.
-        let shm = old.join(format!("{}-shm", setup::DATABASE));
-        fs::create_dir(&old)?;
-        fs::write(old.join(setup::DATABASE), "settings")?;
-        fs::write(&shm, "")?;
-        assert_eq!(adopt_old_folder(new.clone(), old.clone()), old);
-        assert!(!new.exists());
-
-        // Once it is closed: renamed, with everything in it.
-        fs::remove_file(&shm)?;
-        assert_eq!(adopt_old_folder(new.clone(), old.clone()), new);
-        assert_eq!(fs::read_to_string(new.join(setup::DATABASE))?, "settings");
-        assert!(!old.exists());
-
-        // Both there (an older version ran again): each keeps its own files.
-        fs::create_dir(&old)?;
-        fs::write(old.join(setup::DATABASE), "older")?;
-        assert_eq!(adopt_old_folder(new.clone(), old.clone()), new);
-        assert_eq!(fs::read_to_string(new.join(setup::DATABASE))?, "settings");
-        assert_eq!(fs::read_to_string(old.join(setup::DATABASE))?, "older");
-
-        // A file in the way of the new name: the old folder stays in use.
-        let (blocked, kept) = (home.path().join("blocked"), home.path().join("kept"));
-        fs::write(&blocked, "not a folder")?;
-        fs::create_dir(&kept)?;
-        assert_eq!(adopt_old_folder(blocked.clone(), kept.clone()), kept);
-        assert_eq!(fs::read_to_string(&blocked)?, "not a folder");
-        Ok(())
-    }
 
     #[test]
     fn a_mame_script_next_to_the_program_is_skipped() -> Result<()> {

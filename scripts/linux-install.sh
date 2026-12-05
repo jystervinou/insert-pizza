@@ -14,15 +14,12 @@ bin="$HOME/.local/bin/insert-pizza"
 icon="$HOME/.local/share/icons/insert-pizza.png"
 entry="$HOME/.local/share/applications/insert-pizza.desktop"
 # Where an install from before the new name put them.
-old_bin="$HOME/.local/bin/lastcoin"
-old_icon="$HOME/.local/share/icons/lastcoin.png"
-old_entry="$HOME/.local/share/applications/lastcoin.desktop"
 
 has() { command -v "$1" >/dev/null 2>&1; }
 pads=""
 
 if [ "${1:-}" = "--uninstall" ]; then
-  rm -f "$bin" "$icon" "$entry" "$old_bin" "$old_icon" "$old_entry"
+  rm -f "$bin" "$icon" "$entry"
   has update-desktop-database && update-desktop-database "$HOME/.local/share/applications" || true
   echo "Insert Pizza removed. Your games and settings stay in ~/.local/share/insert-pizza."
   exit 0
@@ -67,13 +64,6 @@ cargo build --release
 
 install -Dm755 target/release/insert-pizza "$bin"
 install -Dm644 assets/icon.png "$icon"
-# An install from before the new name: its command stays, as a link to the
-# new one, so whatever starts it keeps working; its menu entry and icon
-# give way to the new ones.
-if [ -e "$old_bin" ] || [ -L "$old_bin" ]; then
-  ln -sf insert-pizza "$old_bin"
-fi
-rm -f "$old_icon" "$old_entry"
 mkdir -p "$(dirname "$entry")"
 cat > "$entry" <<EOF
 [Desktop Entry]

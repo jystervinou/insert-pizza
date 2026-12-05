@@ -266,7 +266,7 @@ Everything Insert Pizza keeps is in this folder. MAME writes nowhere else.
 
 KEEP
   roms/                Your games. They are NOT in the setup file: keep a copy.
-  lastcoin.sqlite3     Your settings, favorites, mods and play times
+  insert-pizza.sqlite3 Your settings, favorites, mods and play times
                        (with its -wal and -shm files).
   nvram/, mame-home/   The games' memory: hi-scores, the cabinets' own settings.
   cfg/                 MAME's settings for each game (keys...).
@@ -304,7 +304,7 @@ Tout ce qu'Insert Pizza garde est dans ce dossier. MAME n'écrit rien ailleurs.
 À GARDER
   roms/                Tes jeux. Ils ne sont PAS dans le fichier de config :
                        fais-en une copie.
-  lastcoin.sqlite3     Tes réglages, favoris, mods et temps de jeu
+  insert-pizza.sqlite3 Tes réglages, favoris, mods et temps de jeu
                        (avec ses fichiers -wal et -shm).
   nvram/, mame-home/   La mémoire des jeux : high scores, réglages des bornes.
   cfg/                 Les réglages de MAME pour chaque jeu (touches...).
@@ -343,7 +343,7 @@ ningún otro sitio.
 GUARDAR
   roms/                Tus juegos. NO están en el archivo de config: guarda
                        una copia.
-  lastcoin.sqlite3     Tus ajustes, favoritos, mods y tiempos de juego
+  insert-pizza.sqlite3 Tus ajustes, favoritos, mods y tiempos de juego
                        (con sus archivos -wal y -shm).
   nvram/, mame-home/   La memoria de los juegos: récords, ajustes de las
                        máquinas.

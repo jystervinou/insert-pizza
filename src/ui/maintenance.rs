@@ -97,7 +97,7 @@ impl Maintenance {
             Kind::LoadSetup => show_open_file_dialog(
                 &[DialogFileFilter {
                     name: "Insert Pizza setup",
-                    pattern: setup::OPEN_PATTERN,
+                    pattern: setup::EXTENSION,
                 }],
                 None::<&Path>,
                 false,

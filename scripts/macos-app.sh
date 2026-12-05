@@ -15,10 +15,11 @@ else
     cargo=cargo
 fi
 
-CARGO_TARGET_DIR="$project/target" "$cargo" build --release --locked
-# Settings written before the new name start target/release/lastcoin: that
-# name stays, as a link to the program.
-ln -sf insert-pizza target/release/lastcoin
+# The folders it is built in are not written into the program (panic
+# messages name source files): only paths relative to them. The flags are
+# separated by the unit separator, so folders may have spaces.
+flags=$(printf '%s\037%s' "--remap-path-prefix=$project=insert-pizza" "--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo")
+CARGO_TARGET_DIR="$project/target" CARGO_ENCODED_RUSTFLAGS="$flags" "$cargo" build --release --locked
 app="$project/target/Insert Pizza.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m 755 target/release/insert-pizza "$app/Contents/MacOS/insert-pizza"
@@ -45,9 +46,9 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <key>CFBundleIconFile</key>
     <string>InsertPizza</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.3.0</string>
+    <string>0.3.1</string>
     <key>CFBundleVersion</key>
-    <string>3</string>
+    <string>6</string>
     <key>NSHighResolutionCapable</key>
     <true/>
 </dict>

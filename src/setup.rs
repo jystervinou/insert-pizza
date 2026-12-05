@@ -18,17 +18,10 @@ use std::{
 };
 
 pub const EXTENSION: &str = "insertpizza";
-/// Setup files from before the program was called Insert Pizza: they still
-/// open, and their automatic copies are still listed.
-pub const OLD_EXTENSION: &str = "lastcoin";
-/// For the file picker: both kinds of setup file.
-pub const OPEN_PATTERN: &str = "insertpizza;lastcoin";
-/// The settings database, in the data folder and in setup files. It keeps
-/// the program's first name, so that older versions, setup files and their
-/// automatic copies all keep finding it.
-pub const DATABASE: &str = "lastcoin.sqlite3";
-/// Inside setup files, kept the same way.
-const MANIFEST: &str = "lastcoin-setup.json";
+/// The settings database, in the data folder and inside setup files.
+pub const DATABASE: &str = "insert-pizza.sqlite3";
+/// Inside setup files: what the file is.
+const MANIFEST: &str = "insert-pizza-setup.json";
 /// MAME state folders: controls remapped in MAME's menu, saved RAM and high
 /// scores, save states, hard disk diffs, hiscore plugin data.
 const STATE: &[&str] = &["cfg", "nvram", "states", "diff", "mame-home", "artwork"];
@@ -62,7 +55,7 @@ pub fn backups_folder(data: &Path) -> PathBuf {
 }
 
 fn is_setup(path: &Path) -> bool {
-    path.extension().is_some_and(|ext| ext == EXTENSION || ext == OLD_EXTENSION)
+    path.extension().is_some_and(|ext| ext == EXTENSION)
 }
 
 /// Save the current setup to `destination` (".insertpizza" is appended when missing).
@@ -238,8 +231,9 @@ pub fn load(data: &Path, archive: &Path) -> Result<PathBuf> {
         String::from_utf8_lossy(&output.stderr).trim()
     );
     reject_links(staging.path())?;
+    let inside = staging.path().join(DATABASE);
     {
-        let check = Connection::open_with_flags(staging.path().join(DATABASE), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let check = Connection::open_with_flags(&inside, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let ok: String = check.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
         ensure!(ok == "ok", "The settings inside this setup file are damaged.");
     }
@@ -248,7 +242,7 @@ pub fn load(data: &Path, archive: &Path) -> Result<PathBuf> {
 
     let mut database = Connection::open(data.join(DATABASE))?;
     database.busy_timeout(Duration::from_secs(5))?;
-    database.restore(MAIN_DB, staging.path().join(DATABASE), None::<fn(rusqlite::backup::Progress)>)?;
+    database.restore(MAIN_DB, &inside, None::<fn(rusqlite::backup::Progress)>)?;
     crate::library::Store::open(&data.join(DATABASE))?;
 
     let trash = tempfile::tempdir_in(data)?;
@@ -361,6 +355,7 @@ pub fn repair_database(data: &Path) -> Result<Option<String>> {
             .arg("-C")
             .arg(staging.path())
             .arg(DATABASE)
+            .stderr(std::process::Stdio::null())
             .status()
             .is_ok_and(|status| status.success());
         let copy = staging.path().join(DATABASE);
@@ -430,22 +425,16 @@ mod tests {
     }
 
     #[test]
-    fn setups_from_before_the_new_name_still_open() -> Result<()> {
+    fn setup_files_hold_the_database_and_a_manifest() -> Result<()> {
         let data = tempfile::tempdir()?;
         let data = data.path();
-        let store = Store::open(&data.join(DATABASE))?;
-        store.toggle_favorite("gridlee")?;
-        let saved = save(data, &backups_folder(data).join("auto_2026-01-01_000000_daily"))?;
+        Store::open(&data.join(DATABASE))?.toggle_favorite("gridlee")?;
+        let saved = save(data, &data.join("elsewhere/mine"))?;
         assert_eq!(saved.extension().unwrap(), EXTENSION);
-        let old = saved.with_extension(OLD_EXTENSION);
-        fs::rename(&saved, &old)?;
-        assert!(list(data)?.iter().any(|backup| backup.name == "auto_2026-01-01_000000_daily" && backup.automatic));
-        store.toggle_favorite("gridlee")?;
-        load(data, &old)?;
-        assert!(store.load()?.favorites.contains("gridlee"));
-        // A name given with the old extension keeps it.
-        let named = save(data, &data.join("elsewhere/mine.lastcoin"))?;
-        assert_eq!(named.extension().unwrap(), OLD_EXTENSION);
+        let listing = Command::new("tar").arg("-tzf").arg(&saved).output()?;
+        let mut entries: Vec<String> = String::from_utf8_lossy(&listing.stdout).lines().map(str::to_owned).collect();
+        entries.sort();
+        assert_eq!(entries, [MANIFEST, DATABASE]);
         Ok(())
     }
 

@@ -87,7 +87,7 @@ esac
     );
     assert!(screenshot.is_file());
     // The settings database keeps the program's first name.
-    let database = rusqlite::Connection::open(data.join("lastcoin.sqlite3"))?;
+    let database = rusqlite::Connection::open(data.join("insert-pizza.sqlite3"))?;
     let mut statement = database.prepare("SELECT name, problem FROM audited_games ORDER BY name")?;
     let verified = statement
         .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
