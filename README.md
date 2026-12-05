@@ -58,41 +58,11 @@ It installs MAME, SDL3 and Rust with your package manager (it asks for your pass
 
 [**Download Insert Pizza for Mac**](https://github.com/jystervinou/insert-pizza/releases/latest/download/Insert-Pizza-macOS.zip) (Apple Silicon, macOS 12 or later). Open the zip, drag **Insert Pizza** into your Applications folder and open it. MAME comes inside the app: there is nothing else to install. To update, download it again and replace the app: your games and settings stay.
 
-<details>
-<summary>Build it yourself</summary>
-
-With [Homebrew](https://brew.sh):
-
-```sh
-brew install mame sdl3 pkgconf rust
-git clone https://github.com/jystervinou/insert-pizza.git
-cd insert-pizza
-sh scripts/macos-app.sh
-open "target/Insert Pizza.app"
-```
-
-This app uses Homebrew's MAME. `sh scripts/package-macos.sh` makes the downloadable one, with MAME inside.
-</details>
-
 ### Windows
 
 [**Download Insert Pizza for Windows**](https://github.com/jystervinou/insert-pizza/releases/latest/download/Insert-Pizza-Windows.zip) (64-bit, Windows 10 or later). Right-click the zip, choose **Extract All**, then open **Insert Pizza.exe** in the folder. MAME comes in the folder: there is nothing else to install. The app is not signed yet, so Windows may say it protected your PC: click **More info**, then **Run anyway**. To update, download it again and replace the folder: your games and settings stay.
 
 This version is new and has not been tried on many PCs yet: if something goes wrong, [tell us](https://github.com/jystervinou/insert-pizza/issues).
-
-<details>
-<summary>Build it yourself</summary>
-
-The Windows version is built on a Mac, with Rust's Windows target and the mingw-w64 tools:
-
-```sh
-brew install mingw-w64
-rustup target add x86_64-pc-windows-gnu
-sh scripts/package-windows.sh
-```
-
-It makes `target/Insert-Pizza-Windows.zip`, with SDL and MAME inside.
-</details>
 
 ## Your games
 
